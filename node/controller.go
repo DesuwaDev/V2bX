@@ -79,6 +79,7 @@ func (c *Controller) Start() error {
 		}
 	}
 	// Add new tag
+	c.added()
 	err = c.server.AddNode(c.tag, node, c.Options)
 	if err != nil {
 		return fmt.Errorf("add new node error: %s", err)
@@ -115,6 +116,7 @@ func (c *Controller) Close() error {
 	if c.onlineIpReportPeriodic != nil {
 		c.onlineIpReportPeriodic.Close()
 	}
+	c.removed(c.tag)
 	err := c.server.DelNode(c.tag)
 	if err != nil {
 		return fmt.Errorf("del node error: %s", err)

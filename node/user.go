@@ -56,6 +56,7 @@ func (c *Controller) reportUserTrafficTask() (err error) {
 	}
 
 	userTraffic = nil
+	c.reported()
 	return nil
 }
 

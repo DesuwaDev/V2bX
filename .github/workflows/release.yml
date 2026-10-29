@@ -16,7 +16,7 @@ permissions:
 
 env:
   # every core and feature upstream builds, plus this fork's modules (module/)
-  TAGS: sing xray hysteria2 with_quic with_grpc with_utls with_wireguard with_acme with_gvisor chain upgrade
+  TAGS: sing xray hysteria2 with_quic with_grpc with_utls with_wireguard with_acme with_gvisor chain upgrade audit
 
 jobs:
   build:
@@ -53,7 +53,7 @@ jobs:
 
       - name: Test
         if: matrix.goarch == 'amd64'
-        run: GOOS= GOARCH= go test -count=1 -tags "$TAGS" ./module/... ./core/
+        run: GOOS= GOARCH= go test -count=1 -tags "$TAGS" ./module/... ./core/ ./common/counter/
 
       - name: Build
         run: |

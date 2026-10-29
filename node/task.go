@@ -97,6 +97,9 @@ func (c *Controller) nodeInfoMonitor() (err error) {
 
 		// Update limiter
 		if len(c.Options.Name) == 0 {
+			if tag := c.buildNodeTag(newN); tag != c.tag {
+				c.removed(c.tag)
+			}
 			c.tag = c.buildNodeTag(newN)
 			// Remove Old limiter
 			limiter.DeleteLimiter(c.tag)
@@ -130,6 +133,7 @@ func (c *Controller) nodeInfoMonitor() (err error) {
 			}
 		}
 		// add new node
+		c.added()
 		err = c.server.AddNode(c.tag, newN, c.Options)
 		if err != nil {
 			log.WithFields(log.Fields{
