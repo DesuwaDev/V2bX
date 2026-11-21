@@ -67,7 +67,8 @@ install_base() {
             yum install -y wget curl unzip tar ca-certificates >/dev/null 2>&1
             ;;
         alpine)
-            apk add --no-cache wget curl unzip tar ca-certificates bash coreutils >/dev/null 2>&1
+            # openrc runs the service; a minimal image (a container, some VPS templates) has none
+            apk add --no-cache wget curl unzip tar ca-certificates bash coreutils openrc >/dev/null 2>&1
             ;;
         debian | ubuntu)
             apt-get update -y >/dev/null 2>&1
@@ -116,6 +117,7 @@ service_healthy() {
 
 write_service() {
     if [[ $release == "alpine" ]]; then
+        mkdir -p /etc/init.d
         cat <<EOF >/etc/init.d/V2bX
 #!/sbin/openrc-run
 
@@ -200,16 +202,21 @@ progress() {
     printf '\r  [%s] %3d%%  %s/%s MB' "$bar" "$pct" "$(megabytes "$got")" "$(megabytes "$total")" >&2
 }
 
+# a download that stalls gives up instead of waiting forever: under 1 KB/s for 30 s, or no
+# connection in 15 s (GitHub's file host is slow or blocked from some networks, mainland China's
+# above all, even where github.com itself answers)
+STALL=(--connect-timeout 15 --speed-limit 1024 --speed-time 30)
+
 # downloads url $1 into $2: with a bar on a terminal, quietly into a log or a pipe
 download() {
     local url=$1 out=$2 total pid code
     if [[ ! -t 2 ]]; then
-        curl -fsSL --retry 3 -o "$out" "$url"
+        curl -fsSL --retry 3 "${STALL[@]}" -o "$out" "$url"
         return
     fi
     # the size, from the last answer of the redirects (GitHub sends releases on to its file host)
-    total=$(curl -fsSLI --retry 3 "$url" 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n }')
-    curl -fsSL --retry 3 -o "$out" "$url" &
+    total=$(curl -fsSLI --retry 3 "${STALL[@]}" "$url" 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n }')
+    curl -fsSL --retry 3 "${STALL[@]}" -o "$out" "$url" &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
         progress "$(file_size "$out")" "$total"
@@ -227,7 +234,7 @@ download() {
 latest_version() {
     # the release page redirects to the latest tag (no API, no rate limit)
     local url
-    url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest") || return 1
+    url=$(curl -fsSLI "${STALL[@]}" -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest") || return 1
     [[ $url == */releases/tag/* ]] || return 1
     echo "${url##*/}"
 }
@@ -285,8 +292,11 @@ install_V2bX() {
     tmp=$(mktemp -d) || fail "无法创建临时目录"
     trap 'rm -rf "$tmp"' EXIT
     local url="https://github.com/$REPO/releases/download/$version/V2bX-linux-$arch.zip"
-    download "$url" "$tmp/V2bX.zip" || fail "下载失败：$url"
-    curl -fsL --retry 3 -o "$tmp/V2bX.zip.dgst" "$url.dgst" || fail "下载校验文件失败：$url.dgst"
+    download "$url" "$tmp/V2bX.zip" || fail "下载失败或长时间没有进度：$url
+本机连不上或连不好 GitHub 的下载服务器。可以走代理再运行，例如：
+  export https_proxy=http://代理地址:端口
+  bash <(curl -Ls https://raw.githubusercontent.com/$REPO/$SCRIPT_REF/script/install.sh)"
+    curl -fsL --retry 3 "${STALL[@]}" -o "$tmp/V2bX.zip.dgst" "$url.dgst" || fail "下载校验文件失败：$url.dgst"
     local expected actual
     expected=$(grep -iE '^SHA2?-?256' "$tmp/V2bX.zip.dgst" | awk '{print $NF}' | tr 'A-F' 'a-f')
     actual=$(sha256sum "$tmp/V2bX.zip" | awk '{print $1}')
