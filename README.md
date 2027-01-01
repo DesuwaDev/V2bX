@@ -56,7 +56,8 @@ unzip -p "$archive" deploy.sh >deploy.sh && sh ./deploy.sh --zip "$archive"
 升级前保留旧程序、配置、证书和状态目录。先在隔离节点核对旧配置的实际行为。配置名称兼容不保证第三方内核的任意 JSON、YAML、插件或任意传输组合可用。
 
 - 兼容旧的平铺字段及 `ApiConfig`、`Options`、`SingOptions`、`XrayOptions`。支持本地 Include、部分本地 DNS 和拦截规则、Hysteria2 的部分 QUIC 窗口及 ACL。
-- 旧版任意入站、复杂条件出站、Fallback、独立 IP 记录器、内置 NTP、关闭 IV 校验和部分 Hysteria2 解析器或伪装配置仍有迁移限制。遇到未支持的配置时，先核对规则和运行要求，不要直接删除限制项绕过检查。
+- 旧版 sing 的 `OriginalPath` 支持默认直连出站的 `domain_resolver.server` 与 `domain_resolver.fallback`。两者使用 `dns.servers` 中不同的标签，优先查询主服务器，失败或没有可用结果时按顺序查询备用服务器。只指定主服务器时仅使用该服务器。未指定时沿用 DNS 列表顺序。面板下发的 DNS 计划仍优先于本地计划。
+- 旧版任意入站、复杂条件出站、入站协议回落（`EnableFallback`）、独立 IP 记录器、内置 NTP、关闭 IV 校验和部分 Hysteria2 解析器或伪装配置仍有迁移限制。遇到未支持的配置时，先核对规则和运行要求，不要直接删除限制项绕过检查。
 - 单项测试通过不能替代公网、多日负载、原生 ARM 和实际宿主策略下的验收。小内存节点还应监测 `memory.events`、文件描述符、连接上限和存储空间。向服务进程发送 USR1 可查看各节点会话、流、拒绝数量及内存软上限。
 
 ## 并发和内存

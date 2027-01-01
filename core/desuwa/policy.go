@@ -9,9 +9,11 @@ import (
 )
 
 type localPolicy struct {
-	blocks []string
-	dns    string
-	family string
+	blocks   []string
+	dns      string
+	family   string
+	resolver *legacyResolver
+	servers  []string
 }
 
 func (l *localPolicy) strategy(v string) error {
@@ -100,6 +102,9 @@ func (p *Plan) policy(n *service.Node, c *profile, o options) error {
 	if len(l.blocks) > 0 {
 		records = append(records, map[string]any{"action": "block", "match": l.blocks})
 	}
+	if l.dns == "" && len(l.servers) != 0 {
+		l.dns = l.singPlan()
+	}
 	if l.dns != "" {
 		records = append(records, map[string]any{"action": "dns", "match": []string{"main", l.dns}})
 	}
@@ -116,7 +121,7 @@ func (p *Plan) policy(n *service.Node, c *profile, o options) error {
 type outbound struct {
 	Type, Protocol, Tag string
 	Settings            struct{ DomainStrategy string }
-	Resolver            struct{ Server, Strategy string } `json:"domain_resolver"`
+	Resolver            legacyResolver `json:"domain_resolver"`
 }
 type match struct {
 	Type, Outbound, OutboundTag string
@@ -163,6 +168,7 @@ func (l *localPolicy) routes(out []outbound, rules []match) error {
 			if e := l.strategy(dst.Settings.DomainStrategy); e != nil {
 				return e
 			}
+			l.resolver = &dst.Resolver
 			if e := l.strategy(dst.Resolver.Strategy); e != nil {
 				return e
 			}
@@ -231,49 +237,4 @@ func (p *Plan) xray(l *localPolicy, c *profile) error {
 		}
 	}
 	return l.routes(out, route.Rules)
-}
-func (l *localPolicy) sing(data []byte) error {
-	var s struct {
-		DNS struct {
-			Servers  []struct{ Tag, Address, Type, Server string }
-			Strategy string
-		}
-		Outbounds    []outbound
-		Route        struct{ Rules []match }
-		Experimental struct {
-			Cache json.RawMessage `json:"cache_file"`
-		}
-		Log json.RawMessage
-	}
-	if e := decode(data, &s, true); e != nil {
-		return e
-	}
-	if e := l.strategy(s.DNS.Strategy); e != nil {
-		return e
-	}
-	if len(s.DNS.Servers) > 0 {
-		var servers []string
-		for _, entry := range s.DNS.Servers {
-			address := entry.Address
-			if address == "" {
-				address = entry.Server
-			}
-			switch entry.Type {
-			case "", "udp":
-			case "local":
-				address = "localhost"
-			case "tls", "quic":
-				address = entry.Type + "://" + address
-			default:
-				return errors.New("unsupported DNS server type")
-			}
-			if address == "" {
-				return errors.New("missing DNS address")
-			}
-			servers = append(servers, address)
-		}
-		b, _ := json.Marshal(map[string]any{"servers": servers})
-		l.dns = string(b)
-	}
-	return l.routes(s.Outbounds, s.Route.Rules)
 }
