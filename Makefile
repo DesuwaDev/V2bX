@@ -20,3 +20,6 @@ vm-payload:
 	CGO_ENABLED=0 sh script/build-desuwa.sh "$(CORE)" test -o "$(PAYLOAD)/unit"
 	CGO_ENABLED=1 sh script/build-desuwa.sh "$(CORE)" test -race -o "$(PAYLOAD)/race"
 	CGO_ENABLED=0 sh script/build-desuwa.sh "$(CORE)" extras "$(PAYLOAD)/extras"
+	$(MAKE) -C "$(CORE)" OUT="$(abspath $(PAYLOAD))" ARCH=amd64 core
+	cp "$(PAYLOAD)/desuwa-linux-amd64" "$(PAYLOAD)/core"
+	cd "$(CORE)" && CGO_ENABLED=0 go test -c -tags custom,quic,anytls,pairlab -trimpath -ldflags="-s -w" -o "$(abspath $(PAYLOAD))/pair" ./internal/engine

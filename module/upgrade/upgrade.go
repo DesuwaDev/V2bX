@@ -292,6 +292,10 @@ func releases() string {
 var client = &http.Client{Timeout: 10 * time.Minute}
 
 func download(url, dst string, limit int64) error {
+	limit, err := stagingLimit(dst, limit)
+	if err != nil {
+		return err
+	}
 	resp, err := client.Get(url)
 	if err != nil {
 		return fmt.Errorf("download: %w", err)
@@ -299,6 +303,9 @@ func download(url, dst string, limit int64) error {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("download %s: %s", path.Base(url), resp.Status)
+	}
+	if resp.ContentLength > limit {
+		return errors.New("download exceeds size or memory budget")
 	}
 	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -369,6 +376,13 @@ func extract(archive, name, dst string, limit int64) error {
 	for _, f := range r.File {
 		if f.Name != name || f.FileInfo().IsDir() {
 			continue
+		}
+		limit, err = stagingLimit(dst, limit)
+		if err != nil {
+			return err
+		}
+		if f.UncompressedSize64 > uint64(limit) {
+			return errors.New("the program in the zip is too large for available memory or size limit")
 		}
 		src, err := f.Open()
 		if err != nil {

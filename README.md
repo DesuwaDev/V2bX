@@ -59,6 +59,15 @@ unzip -p "$archive" deploy.sh >deploy.sh && sh ./deploy.sh --zip "$archive"
 - 旧版任意入站、复杂条件出站、Fallback、独立 IP 记录器、内置 NTP、关闭 IV 校验和部分 Hysteria2 解析器或伪装配置仍有迁移限制。遇到未支持的配置时，先核对规则和运行要求，不要直接删除限制项绕过检查。
 - 单项测试通过不能替代公网、多日负载、原生 ARM 和实际宿主策略下的验收。小内存节点还应监测 `memory.events`、文件描述符、连接上限和存储空间。向服务进程发送 USR1 可查看各节点会话、流、拒绝数量及内存软上限。
 
+## 小内存节点
+
+V2bX 和独立内核共用 Go 内存预算。两者按可见物理内存和 cgroup v2 祖先限额自动调整，保留更小的显式设置。预算只约束 Go 运行时的回收目标。进程驻留内存、整个服务组和包含安装过程的容器峰值是三种不同的读数。
+
+- 接收新会话、流和 UDP 关联时检查可见的剩余内存。余量不足时拒绝新请求，保留已接入的连接。内存恢复后自动重试准入。受限环境如果隐藏了 cgroup 层级，就无法提前感知全部限制。
+- 升级期间旧程序要保留到新程序通过检查。优先使用磁盘存放程序和下载包，必要时将 `TMPDIR` 设为磁盘目录。若 `/usr/local/V2bX` 位于 tmpfs 且可见余量不足，安装脚本会在停止旧服务之前退出。同版本重装复用相同的程序文件。
+- `memory` 和 `pressure` 对两个程序分别设置 29 MiB、禁用交换空间，计入完整可执行文件和服务端套接字。压力场景还验证旧流量持续传输、拒绝新请求和解除压力后恢复。独立客户端在组外运行。`pair` 在同样的服务限额下测试 AnyTLS 和 TUIC，`lxc29` 观察非特权 Alpine LXC 内实际负载组。
+- 这些是指定负载下的回归条件。大用户表、复杂规则、QUIC 连接数、并发热重载及其他进程都可能提高峰值。新部署应依据实际流量验证资源上限并留出余量。
+
 ## 构建和复测
 
 使用 Go 1.27 和有权读取的 Desuwa-Core 工作树。将两个仓库放在同级目录，将内核检出到 `script/desuwa.rev` 指定的提交。脚本校验内核提交及受跟踪文件，并统一启用 `with_utls`。Docker 构建读取 BuildKit 密钥 `desuwa_read_token`，GitHub Actions 使用只读仓库密钥 `DESUWA_CORE_READ_TOKEN`。切勿向公开仓库提交内核源码或令牌。
@@ -74,10 +83,11 @@ make vm-payload CORE=../Desuwa-Core
 
 ```sh
 export CORE=../Desuwa-Core XBOARD=../xboard
-for scenario in unit pair alpine lxc mapped systemd v2bx v2bx-audit soak; do
+for scenario in unit memory pressure burst pair pair-load alpine lxc mapped lxc29 systemd v2bx v2bx-audit soak soak29; do
   bash script/test-vm.sh "$scenario" || exit 1
 done
 V2BX_ZIP="$PWD/V2bX-linux-64.zip" bash script/test-vm.sh archive
+V2BX_PREVIOUS="$PWD/V2bX-previous" bash script/test-vm.sh upgrade
 ```
 
 ## 免责声明

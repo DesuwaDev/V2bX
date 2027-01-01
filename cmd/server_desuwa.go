@@ -47,10 +47,14 @@ func runIntegrated(path, controlDir string, check, online, watch bool, wait time
 	}
 }
 func integrated(ctx context.Context, path, controlDir string, check, online, watch bool, wait time.Duration) error {
+	old := debug.SetMemoryLimit(-1)
+	debug.SetMemoryLimit(service.MemoryBudget(0, old))
+	defer debug.SetMemoryLimit(old)
 	plan, err := desuwa.Load(path)
 	if err != nil {
 		return err
 	}
+	debug.SetMemoryLimit(service.MemoryBudget(plan.File.MemoryMB, old))
 	if check {
 		// A validation request must never initiate upgrades or issue certificates.
 		for i := range plan.File.Nodes {
@@ -89,8 +93,6 @@ func integrated(ctx context.Context, path, controlDir string, check, online, wat
 	if err = plan.Certificates(ctx); err != nil {
 		return err
 	}
-	old := debug.SetMemoryLimit(-1)
-	debug.SetMemoryLimit(service.MemoryBudget(plan.File.MemoryMB, old))
 	var host service.Host
 	defer host.Close()
 	if err = host.Start(ctx, plan.File, wait); err != nil {

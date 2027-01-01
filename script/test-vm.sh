@@ -19,9 +19,22 @@ case "${1:-}" in
         vm 640 290 "$p/desuwa-guest.sh" "$out/unit:unit" "$out/node:v2bx" "$out/race:race" "${runtime[@]}" \
             "$p/initconfig.sh:initconfig.sh" "$repo/example/geoip.dat:geoip.dat" "$repo/example/geosite.dat:geosite.dat" \
             "$out/arm64:arm64" bin/qemu-lab/usr/bin/qemu-aarch64:qemu "$out/extras/upgrade:upgrade" "$out/extras/panel:panel" ;;
-    pair)
-        vm 128 125 "$p/pair-guest.sh" "$out/node:V2bX" "$p/pair-wrapper.sh:desuwa" bin/isolated-vm/unified/pair:pair ;;
-    alpine|lxc|mapped|soak|archive)
+    upgrade)
+        vm 256 80 "$p/upgrade-guest.sh" "${V2BX_PREVIOUS:?supply previous amd64 executable}:pkg/old" \
+            "$out/node:pkg/new" "$p/deploy.sh:pkg/deploy.sh" examples/loopback.json:pkg/config.json \
+            bin/isolated-vm/unified/loopcheck:loopcheck ;;
+    memory|pressure|burst)
+        args=("$out/core:core" "$out/node:node" examples/loopback.json:fixture bin/isolated-vm/unified/loopcheck:loopcheck scripts/vm/boot.sh:tiny)
+        if [[ $1 != memory ]]; then args+=("scripts/vm/boot.sh:$1"); fi
+        vm 352 220 "$p/memory-guest.sh" "${args[@]}" ;;
+    pair|pair-load)
+        extra=()
+        if [[ $1 == pair-load ]]; then extra+=(scripts/vm/boot.sh:load); fi
+        for build in core node; do
+            echo "pair program=$build"
+            vm 128 125 "$p/pair-guest.sh" "$out/$build:V2bX" "$p/pair-wrapper.sh:desuwa" "$out/pair:pair" "${extra[@]}"
+        done ;;
+    alpine|lxc|mapped|soak|archive|lxc29|soak29)
         files=("$out/node:pkg/V2bX" examples/loopback.json:pkg/config.json "$p/V2bX.openrc:pkg/V2bX.openrc" \
                "$p/deploy.sh:pkg/deploy.sh" "$p/os-inside.sh:inside.sh" bin/isolated-vm/alpine.tar:alpine.tar \
                /usr/libexec/docker/docker-init:tini bin/isolated-vm/unified/loopcheck:loopcheck)
@@ -41,8 +54,9 @@ case "${1:-}" in
                 files+=("$lib/$file:lib/x86_64-linux-gnu/$file")
             done
         fi
-        if [[ $1 == mapped || $1 == soak || $1 == archive ]]; then files+=(scripts/vm/boot.sh:idmap); fi
-        if [[ $1 == soak ]]; then files+=(scripts/vm/boot.sh:soak); fi
+        if [[ $1 == lxc29 || $1 == soak29 ]]; then files+=(scripts/vm/boot.sh:tiny); fi
+        if [[ $1 == mapped || $1 == lxc29 || $1 == soak29 || $1 == soak || $1 == archive ]]; then files+=(scripts/vm/boot.sh:idmap); fi
+        if [[ $1 == soak || $1 == soak29 ]]; then files+=(scripts/vm/boot.sh:soak); fi
         vm 384 165 "$p/os-guest.sh" "${files[@]}" ;;
     systemd)
         sd=("${runtime[@]}")
@@ -58,5 +72,5 @@ case "${1:-}" in
             "$p/V2bX.service:etc/systemd/system/V2bX.service" examples/loopback.json:valid.json bin/isolated-vm/unified/loopcheck:loopcheck ;;
     v2bx|v2bx-audit)
         V2BX_EXECUTABLE="$out/node" V2BX_XBOARD_SOURCE="${XBOARD:?provide a clean XBoard checkout}" bash scripts/vm/tasks.sh "$1" ;;
-    *) echo "expected unit, pair, alpine, lxc, mapped, soak, archive, systemd, v2bx or v2bx-audit" >&2; exit 2 ;;
+    *) echo "expected upgrade, memory, pressure, burst, unit, pair, pair-load, alpine, lxc, mapped, lxc29, soak, soak29, archive, systemd, v2bx or v2bx-audit" >&2; exit 2 ;;
 esac

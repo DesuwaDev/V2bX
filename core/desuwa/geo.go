@@ -3,7 +3,6 @@ package desuwa
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -70,86 +69,62 @@ func (p *Plan) matcher(dir, key string) (matcher, error) {
 		return nil, e
 	}
 	defer f.Close()
-	b, e := io.ReadAll(io.LimitReader(f, (64<<20)+1))
-	if e != nil || len(b) > 64<<20 {
-		return nil, errGeo
-	}
 	var ranges []netip.Prefix
 	names := make(map[string]bool)
 	var regex []*regexp.Regexp
 	var keywords []string
-	e = fields(b, func(id int, group []byte, _ uint64) error {
-		if id != 1 {
-			return nil
-		}
-		tag := false
-		if e := fields(group, func(i int, v []byte, x uint64) error {
-			if i == 1 {
-				tag = strings.EqualFold(string(v), label)
+	e = geoRecords(f, label, func(item []byte) error {
+		var data []byte
+		var code uint64
+		if e := fields(item, func(j int, v []byte, x uint64) error {
+			if typ == "geoip" {
+				if j == 1 {
+					data = v
+				}
+				if j == 2 {
+					code = x
+				}
+			} else {
+				if j == 2 {
+					data = v
+				}
+				if j == 1 {
+					code = x
+				}
 			}
 			return nil
-		}); e != nil || !tag {
+		}); e != nil {
 			return e
 		}
-		return fields(group, func(i int, item []byte, x uint64) error {
-			if i == 3 && x != 0 {
+		if typ == "geoip" {
+			ip, ok := netip.AddrFromSlice(data)
+			if !ok || code > uint64(ip.BitLen()) || len(ranges) > 250000 {
 				return errGeo
 			}
-			if i != 2 {
-				return nil
-			}
-			var data []byte
-			var code uint64
-			if e := fields(item, func(j int, v []byte, x uint64) error {
-				if typ == "geoip" {
-					if j == 1 {
-						data = v
-					}
-					if j == 2 {
-						code = x
-					}
-				} else {
-					if j == 2 {
-						data = v
-					}
-					if j == 1 {
-						code = x
-					}
-				}
-				return nil
-			}); e != nil {
-				return e
-			}
-			if typ == "geoip" {
-				ip, ok := netip.AddrFromSlice(data)
-				if !ok || code > uint64(ip.BitLen()) || len(ranges) > 250000 {
-					return errGeo
-				}
-				ranges = append(ranges, netip.PrefixFrom(ip, int(code)).Masked())
-				return nil
-			}
-			if len(data) == 0 || len(data) > 2048 || len(names) > 250000 {
-				return errGeo
-			}
-			s := strings.ToLower(string(data))
-			switch code {
-			case 0:
-				keywords = append(keywords, s)
-			case 1:
-				r, err := regexp.Compile(string(data))
-				if err != nil || len(regex) > 1024 {
-					return errGeo
-				}
-				regex = append(regex, r)
-			case 2:
-				names[s] = true
-			case 3:
-				names["="+s] = true
-			default:
-				return errGeo
-			}
+			ranges = append(ranges, netip.PrefixFrom(ip, int(code)).Masked())
 			return nil
-		})
+		}
+		if len(data) == 0 || len(data) > 2048 || len(names) > 250000 {
+			return errGeo
+		}
+		s := strings.ToLower(string(data))
+		switch code {
+		case 0:
+			keywords = append(keywords, s)
+		case 1:
+			r, err := regexp.Compile(string(data))
+			if err != nil || len(regex) > 1024 {
+				return errGeo
+			}
+			regex = append(regex, r)
+		case 2:
+			names[s] = true
+		case 3:
+			names["="+s] = true
+		default:
+			return errGeo
+		}
+		return nil
 	})
 	if e != nil {
 		return nil, e

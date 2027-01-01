@@ -205,7 +205,18 @@ done_text() {
 }
 
 install_V2bX() {
-    tmp=$(mktemp -d) || fail "无法创建临时目录"
+    # Keep the release archive off a RAM-backed /tmp when possible.
+    # A separate disk may be provided via TMPDIR on diskless Alpine.
+    mkdir -p "$DIR" || fail "无法创建安装目录"
+    local stage="${TMPDIR:-$DIR}" candidate
+    for candidate in "$stage" "$DIR" /var/tmp /tmp; do
+        [[ -d $candidate && -w $candidate ]] || continue
+        case $(stat -f -c %t "$candidate" 2>/dev/null) in
+            1021994|858458f6) continue ;;
+            *) stage=$candidate; break ;;
+        esac
+    done
+    tmp=$(mktemp -d "$stage/.v2bx-download.XXXXXXXX") || fail "无法创建临时目录"
     trap 'rm -rf "$tmp"' EXIT
     local url="https://github.com/$REPO/releases/download/$version/V2bX-linux-$arch.zip"
     download "$url" "$tmp/V2bX.zip" || fail "下载失败或长时间没有进度：$url

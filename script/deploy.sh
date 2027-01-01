@@ -49,12 +49,56 @@ if [ -n "$archive" ]; then
         unzip -p "$archive" "$f" >"$pkg/$f"
         test -s "$pkg/$f" || die "archive missing $f"
     done
-    unzip -p "$archive" V2bX >"$tmp/new"
-else
-    cp "$pkg/V2bX" "$tmp/new"
 fi
-chmod 755 "$tmp/new"
-"$tmp/new" version | grep -q 'Desuwa Core' || die 'bad V2bX binary'
+if [ -L V2bX ]; then die "refusing to replace symlink"; fi
+same_program() {
+    test -f V2bX && test -x V2bX || return 1
+    if [ -n "$archive" ]; then unzip -p "$archive" V2bX | cmp -s - V2bX
+    else cmp -s "$pkg/V2bX" V2bX; fi
+}
+# Running two different images on tmpfs consumes both files until
+# rollback completes. Check visible ancestor budgets before staging.
+room_for_image() {
+    case $(stat -f -c %T "$dir" 2>/dev/null || :) in
+        tmpfs|ramfs|TMPFS|RAMFS) ;;
+        *) return 0 ;;
+    esac
+    if [ -n "$archive" ]; then
+        bytes=$(unzip -l "$archive" | awk '$NF=="V2bX"{print $1;exit}')
+    else bytes=$(stat -c %s "$pkg/V2bX"); fi
+    case $bytes in ''|*[!0-9]*) die "cannot determine executable size" ;; esac
+    need=$((bytes+6291456))
+    available=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+    if [ -n "$available" ] && [ "$((available*1024))" -lt "$need" ]; then return 1; fi
+    rel=$(sed -n 's/^0:://p' /proc/self/cgroup)
+    case $rel in /*..*|'') rel=/ ;; esac
+    while :; do
+        group=/sys/fs/cgroup${rel%/}
+        if [ -r "$group/memory.current" ]; then
+            used=$(head -1 "$group/memory.current")
+            for field in memory.max memory.high; do
+                max=$(head -1 "$group/$field" 2>/dev/null || :)
+                case $max in ''|max) continue ;; esac
+                if [ "$((max-used))" -lt "$need" ]; then return 1; fi
+            done
+        fi
+        [ "$rel" != / ] || break
+        rel=$(dirname "$rel")
+    done
+    return 0
+}
+changed=1
+if same_program; then
+    changed=0
+    candidate=$dir/V2bX
+else
+    room_for_image || die 'insufficient RAM for safe tmpfs upgrade, previous service unchanged'
+    candidate=$tmp/new
+    if [ -n "$archive" ]; then unzip -p "$archive" V2bX >"$candidate"
+    else cp "$pkg/V2bX" "$candidate"; fi
+    chmod 755 "$candidate"
+fi
+"$candidate" version | grep -q 'Desuwa Core' || die 'bad V2bX binary'
 if [ -f "$conf/config.json" ]; then
     # Match the environment used by the service without sourcing arbitrary shell code.
     if [ "$mode" = openrc ]; then envfile=/etc/conf.d/V2bX; else envfile=/etc/default/V2bX; fi
@@ -62,10 +106,11 @@ if [ -f "$conf/config.json" ]; then
         V2BX_TOKEN=$(sed -n 's/^\(export \)\{0,1\}V2BX_TOKEN=\([a-zA-Z0-9_./+=-]*\)$/\2/p' "$envfile" | tail -1)
         export V2BX_TOKEN
     fi
-    "$tmp/new" check --panel -c "$conf/config.json" || die "existing configuration rejected, installation unchanged"
+    "$candidate" check --panel -c "$conf/config.json" || die "existing configuration rejected, installation unchanged"
 fi
-if [ -L V2bX ]; then die "refusing to replace symlink"; fi
-if [ -f V2bX ]; then ln V2bX "$tmp/previous" || cp -p V2bX "$tmp/previous"; fi
+if [ "$changed" = 1 ] && [ -f V2bX ]; then
+    ln V2bX "$tmp/previous" || die 'cannot reserve previous binary for rollback'
+fi
 if [ "$mode" != foreground ]; then
     mkdir -p "$(dirname "$unit")"
     if [ -e "$unit" ]; then cp -p "$unit" "$tmp/unit"; fi
@@ -78,7 +123,9 @@ restore() {
     trap - HUP INT TERM
     set +e
     if [ "$mode" != foreground ]; then svc stop >/dev/null 2>&1; fi
-    if [ -f "$tmp/previous" ]; then mv -f "$tmp/previous" V2bX; else rm -f V2bX; fi
+    if [ "$changed" = 1 ]; then
+        if [ -f "$tmp/previous" ]; then mv -f "$tmp/previous" V2bX; else rm -f V2bX; fi
+    fi
     if [ "$mode" != foreground ]; then
         if [ -f "$tmp/unit" ]; then cp -p "$tmp/unit" "$unit"; else rm -f "$unit"; fi
         if [ "$mode" = systemd ]; then systemctl daemon-reload; fi
@@ -88,7 +135,7 @@ restore() {
 }
 if [ "$active" = 1 ]; then svc stop || die "could not stop previous service"; fi
 trap restore HUP INT TERM
-mv -f "$tmp/new" V2bX || restore
+if [ "$changed" = 1 ]; then mv -f "$tmp/new" V2bX || restore; fi
 if [ "$mode" != foreground ]; then
     cp "$src" "$unit" || restore
     if [ "$mode" = openrc ]; then chmod 755 "$unit" || restore
