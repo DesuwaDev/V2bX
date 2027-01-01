@@ -21,7 +21,7 @@ build)
     # Export tracked sources only and keep the private checkout path relative.
     mkdir "$tmp/V2bX"
     git archive "$commit" | tar -xf - -C "$tmp/V2bX"
-    git clone --quiet --local --no-checkout "$core" "$tmp/Desuwa-Core"
+    git clone --quiet --local --no-hardlinks --no-checkout "$core" "$tmp/Desuwa-Core"
     git -C "$tmp/Desuwa-Core" checkout --quiet --detach "$rev"
     cd "$tmp/V2bX"
     export VERSION="$version" CGO_ENABLED=0 GOOS=linux
