@@ -147,8 +147,7 @@ if [ "$mode" != foreground ]; then
     fi
 fi
 trap - HUP INT TERM
-# Legacy datasets remain available in the ZIP. The default profile does
-# not reference them. Never duplicate them onto a small tmpfs during install.
+# Geo data is a separate optional download. Preserve any existing datasets.
 if [ -f "$pkg/config.json" ] && [ ! -e "$conf/config.json" ]; then cp "$pkg/config.json" "$conf/config.json"; fi
 mkdir -p /usr/bin
 if command -v bash >/dev/null && test -f "$pkg/V2bX.sh"; then

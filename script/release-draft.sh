@@ -24,20 +24,28 @@ fetch)
 publish)
     [[ $(gh api "$repo/commits/main" --jq .sha) == "$GITHUB_SHA" ]]
     files=()
-    for arch in amd64 arm64; do
-        if [[ $arch == amd64 ]]; then name=64; else name=arm64-v8a; fi
-        file="V2bX-linux-$name.zip"
+    for arch in amd64 arm64 geo; do
+        case $arch in
+            amd64) file=V2bX-linux-64.zip ;;
+            arm64) file=V2bX-linux-arm64-v8a.zip ;;
+            geo) file=V2bX-geo.zip ;;
+        esac
         expected=$(awk 'toupper($1) ~ /^SHA2?-?256/ {print $NF}' "dist/$file.dgst")
         [[ $expected =~ ^[a-f0-9]{64}$ ]]
         echo "$expected  dist/$file" | sha256sum -c -
         unzip -tq "dist/$file"
-        actual=$(unzip -p "dist/$file" V2bX | sha256sum | cut -d' ' -f1)
-        [[ sha256:$actual == "$(asset V2bX-$arch digest)" ]]
+        if [[ $arch == geo ]]; then
+            [[ $(unzip -Z1 "dist/$file" | sort) == $'geoip.dat\ngeosite.dat' ]]
+        else
+            if unzip -Z1 "dist/$file" | grep -Ex 'geo(ip|site)\.dat'; then exit 1; fi
+            actual=$(unzip -p "dist/$file" V2bX | sha256sum | cut -d' ' -f1)
+            [[ sha256:$actual == "$(asset V2bX-$arch digest)" ]]
+        fi
         files+=("dist/$file" "dist/$file.dgst")
     done
     gh release upload "$version" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}"
     draft=$(gh api "$endpoint")
-    jq -e '.draft and (.assets|length == 6)' <<<"$draft" >/dev/null
+    jq -e '.draft and (.assets|length == 8)' <<<"$draft" >/dev/null
     for file in "${files[@]}"; do
         [[ $(asset "${file##*/}" digest) == sha256:$(sha256sum "$file" | cut -d' ' -f1) ]]
     done
@@ -46,7 +54,7 @@ publish)
         id=$(asset "V2bX-$arch" id)
         gh api -X DELETE "$repo/releases/assets/$id"
     done
-    gh api -X PATCH "$endpoint" -F draft=false -f make_latest=true --jq '.html_url'
+    gh api -X PATCH "$endpoint" -F draft=false -f make_latest=true -f body="V2bX $version · Desuwa Core $(cut -c1-7 script/desuwa.rev). Linux x86_64 and ARM64. Optional Geo data is in V2bX-geo.zip." --jq '.html_url'
     ;;
 *) exit 2 ;;
 esac

@@ -22,7 +22,8 @@ if [ -f /pkg/release.zip ]; then
     V2BX_TOKEN=lab-fixture "$bin" check -c "$cfg"
     test ! -f /etc/V2bX/geosite.dat
     # Simulate a downloaded upgrade in a RAM-backed filesystem.
-    rm /pkg/V2bX /pkg/geosite.dat /pkg/geoip.dat
+    test ! -e /pkg/geosite.dat && test ! -e /pkg/geoip.dat || exit 1
+    rm /pkg/V2bX
     cp /pkg/release.zip /tmp/download.zip
     cp /pkg/valid.json "$cfg"
     echo 'V2BX_TOKEN=lab-fixture' >/etc/conf.d/V2bX

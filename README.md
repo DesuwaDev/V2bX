@@ -30,7 +30,7 @@ archive=V2bX-linux-64.zip
 unzip -p "$archive" deploy.sh >deploy.sh && sh ./deploy.sh --zip "$archive"
 ```
 
-原有配置和 Geo 文件会保留。新装时仅复制默认配置。需要旧版 Hysteria2 Geo 规则的节点，请从经过验证的 ZIP 手动提取所需的 `geoip.dat` 和 `geosite.dat` 至规则使用的目录，避免覆盖原有数据。首次下载前确认 Release 含 Desuwa 部署脚本，推送 main 不会生成 Release。
+原有配置和 Geo 文件会保留。新装时仅复制默认配置。Geo 数据单独提供给两种架构共用。只有使用这些规则的节点才需要下载同一 Release 中的 `V2bX-geo.zip`，按 `.dgst` 校验后提取所需的 `geoip.dat` 和 `geosite.dat` 至规则目录。小内存机器请将数据放在磁盘上，避免在内存盘里完整解压。首次下载前确认 Release 含 Desuwa 部署脚本，推送 main 不会生成 Release。
 
 ### 运行环境
 

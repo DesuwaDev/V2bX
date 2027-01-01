@@ -108,21 +108,29 @@ jobs:
           bash -n script/V2bX.sh
           sh -n script/deploy.sh
           cp example/*.json build_assets/
-          for name in geoip geosite; do
-            curl --retry 3 --retry-all-errors -fsSL "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/$name.dat" -o "build_assets/$name.dat"
-          done
-          cd build_assets
-          touch -mt "$(date +%Y01010000)" *
-          zip -9qr "../V2bX-${{ matrix.name }}.zip" .
-          cd ..
-          for method in md5 sha1 sha256 sha512; do
-            openssl dgst -$method "V2bX-${{ matrix.name }}.zip" | sed 's/([^)]*)//g' >> "V2bX-${{ matrix.name }}.zip.dgst"
+          touch -mt "$(date +%Y01010000)" build_assets/*
+          (cd build_assets && zip -9qr "../V2bX-${{ matrix.name }}.zip" .)
+          # Keep data optional: full extraction plus the installed copy must
+          # fit even in a small tmpfs. One data bundle serves both CPUs.
+          if [[ $GOARCH == amd64 ]]; then
+            mkdir geo
+            for name in geoip geosite; do
+              curl --retry 3 --retry-all-errors -fsSL "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/$name.dat" -o "geo/$name.dat"
+              test -s "geo/$name.dat"
+            done
+            (cd geo && zip -9q ../V2bX-geo.zip geoip.dat geosite.dat)
+          fi
+          for file in V2bX-*.zip; do
+            for method in md5 sha1 sha256 sha512; do
+              openssl dgst -$method "$file" | sed 's/([^)]*)//g' >> "$file.dgst"
+            done
           done
 
       - uses: actions/upload-artifact@v4
         with:
           name: V2bX-${{ matrix.name }}
-          path: V2bX-${{ matrix.name }}.zip*
+          path: V2bX-*.zip*
+          if-no-files-found: error
 
   release:
     needs: build
