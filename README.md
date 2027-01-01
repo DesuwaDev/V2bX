@@ -77,7 +77,17 @@ V2bX 和独立内核共用 Go 内存预算。两者按可见物理内存和 cgro
 
 ## 构建和复测
 
-使用 Go 1.27 和有权读取的 Desuwa-Core 工作树。将两个仓库放在同级目录，将内核检出到 `script/desuwa.rev` 指定的提交。脚本校验内核提交及受跟踪文件，并统一启用 `with_utls`。Docker 构建读取 BuildKit 密钥 `desuwa_read_token`，GitHub Actions 使用只读仓库密钥 `DESUWA_CORE_READ_TOKEN`。切勿向公开仓库提交内核源码或令牌。
+使用 Go 1.27 和有权读取的 Desuwa-Core 工作树。将两个仓库放在同级目录，将内核检出到 `script/desuwa.rev` 指定的提交。脚本校验内核提交及受跟踪文件，并统一启用 `with_utls`。Docker 构建读取 BuildKit 密钥 `desuwa_read_token`。切勿向公开仓库提交内核源码或令牌。
+
+发布时可在受信任的 Linux 构建机上完成两个架构的编译。构建目录应在工作树之外。`stage` 仅供维护者在确认发布时使用，会将两个精简后的程序上传到草稿并触发 Release 工作流。工作流校验提交、架构和摘要，打包两个 ZIP，核对上传结果后移除临时程序，发布版本标签和安装包。需要已登录且拥有发布权限的 GitHub CLI，无需将私有仓库密钥交给公开仓库。
+
+```bash
+out=$(mktemp -d)
+bash script/stage-release.sh build ../Desuwa-Core "$out"
+bash script/stage-release.sh stage "$out"
+```
+
+若需要从 Actions 直接编译源码，需另行配置只读密钥 `DESUWA_CORE_READ_TOKEN`。该方式下推送版本标签会发布，未指定草稿的手动运行只构建产物。
 
 ```sh
 make CORE=../Desuwa-Core

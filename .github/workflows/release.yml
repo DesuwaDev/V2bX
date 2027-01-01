@@ -1,21 +1,26 @@
 name: Release
 
-# A pushed tag YYYYMMDD-<commit> (the date, UTC+8, and the tagged commit's 7-character hash) builds
-# the Linux zips and publishes them as that tag's release; "Run workflow" only builds them, as
-# artifacts. The zips are laid out as upstream's, so script/install.sh (and V2bX-script's own
-# installer, pointed here) installs them alike.
-
+# Use script/stage-release.sh for private local builds. A dispatch with a
+# draft ID verifies and publishes only that commit's two Linux packages.
+# Source builds still support a read token and version tags.
 on:
   workflow_dispatch:
+    inputs:
+      draft_id:
+        description: 'Publish a trusted local build staged by script/stage-release.sh (main only)'
+        required: false
+        type: string
   push:
     tags:
       - "[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
+    permissions:
+      contents: write # access unpublished release assets
     strategy:
       matrix:
         include:
@@ -42,6 +47,7 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
+        if: inputs.draft_id == ''
         with:
           repository: DesuwaDev/Desuwa-Core
           token: ${{ secrets.DESUWA_CORE_READ_TOKEN }}
@@ -66,17 +72,31 @@ jobs:
           cache: false
 
       - name: Check adapter and compile VM tests
-        if: matrix.goarch == 'amd64'
+        if: inputs.draft_id == '' && matrix.goarch == 'amd64'
         run: |
           sh script/build-desuwa.sh .desuwa-core vet
           sh script/build-desuwa.sh .desuwa-core test -o "$RUNNER_TEMP/v2bx.test"
 
-      - name: Build
+      - name: Load staged executable
+        if: inputs.draft_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ inputs.draft_id }}
+        run: bash script/release-draft.sh fetch
+
+      - name: Build from source
+        if: inputs.draft_id == ''
         run: |
           mkdir -p build_assets
           VERSION="$version" sh script/build-desuwa.sh .desuwa-core build -o build_assets/V2bX
+
+      - name: Verify executable
+        run: |
           chmod 755 build_assets/V2bX
           go version -m build_assets/V2bX > "$RUNNER_TEMP/modules"
+          grep -q "GOARCH=$GOARCH" "$RUNNER_TEMP/modules"
+          grep -q 'GOOS=linux' "$RUNNER_TEMP/modules"
+          grep -q 'CGO_ENABLED=0' "$RUNNER_TEMP/modules"
           grep -q 'github.com/DesuwaDev/Desuwa-Core' "$RUNNER_TEMP/modules"
           if grep -Eq 'github.com/(xtls/xray-core|sagernet/sing-box|apernet/hysteria/core)' "$RUNNER_TEMP/modules"; then exit 1; fi
 
@@ -89,7 +109,7 @@ jobs:
           sh -n script/deploy.sh
           cp example/*.json build_assets/
           for name in geoip geosite; do
-            curl -fsSL "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/$name.dat" -o "build_assets/$name.dat"
+            curl --retry 3 --retry-all-errors -fsSL "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/$name.dat" -o "build_assets/$name.dat"
           done
           cd build_assets
           touch -mt "$(date +%Y01010000)" *
@@ -106,15 +126,29 @@ jobs:
 
   release:
     needs: build
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && inputs.draft_id != '')
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+        if: inputs.draft_id != ''
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
 
+      - name: Publish staged build
+        if: inputs.draft_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ inputs.draft_id }}
+        run: bash script/release-draft.sh publish
+
       - name: Publish
+        if: inputs.draft_id == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "V2bX $GITHUB_REF_NAME"
