@@ -40,13 +40,19 @@ type metaProxy struct {
 }
 
 type metaProfile struct {
-	Listeners metaListeners `yaml:",inline"`
+	Sources   map[string]metaSource `yaml:"proxy-providers"`
+	Listeners metaListeners         `yaml:",inline"`
 	Mode      string
 	IPv6      *bool
 	Proxies   []metaProxy
 	Groups    []struct {
 		Type, Name, URL, Strategy string
-		Default                   string `yaml:"default-selected"`
+		Use                       []string
+		All                       bool       `yaml:"include-all"`
+		AllNodes                  bool       `yaml:"include-all-proxies"`
+		AllSources                bool       `yaml:"include-all-providers"`
+		Match                     metaFilter `yaml:",inline"`
+		Default                   string     `yaml:"default-selected"`
 		Proxies                   []string
 		Interval, Tolerance       int
 	} `yaml:"proxy-groups"`
@@ -186,6 +192,9 @@ func metaRule(s string, depth int) (singRule, error) {
 			return r, errors.New("no-resolve requires a non-resolving route")
 		}
 		r.Outbound = metaTag(parts[len(parts)-1])
+		if strings.HasPrefix(r.Outbound, "_desuwa_source_") {
+			return r, errMeta
+		}
 		parts = parts[:len(parts)-1]
 		if key == "MATCH" && len(parts) == 1 && r.Outbound != "" {
 			return r, nil
@@ -291,6 +300,9 @@ func (l *localPolicy) mihomo(p *Plan, path string, data []byte) error {
 func (l *localPolicy) applyMeta(p *Plan, path string, m metaProfile) error {
 	if m.Mode != "" && m.Mode != "rule" {
 		return errors.New("Mihomo node policy requires rule mode")
+	}
+	if err := m.expandSources(p, path); err != nil {
+		return err
 	}
 	s := singProfile{Route: singRoute{Final: "direct"}}
 	for i, proxy := range m.Proxies {

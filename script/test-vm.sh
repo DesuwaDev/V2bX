@@ -26,6 +26,8 @@ case "${1:-}" in
         vm 256 80 "$p/upgrade-guest.sh" "${V2BX_PREVIOUS:?supply previous amd64 executable}:pkg/old" \
             "$out/node:pkg/new" "$p/deploy.sh:pkg/deploy.sh" examples/loopback.json:pkg/config.json \
             bin/isolated-vm/unified/loopcheck:loopcheck ;;
+    normal)
+        vm 800 65 scripts/vm/normal.sh "$out/core:core" "$out/node:node" examples/loopback.json:fixture bin/isolated-vm/unified/loopcheck:loopcheck ;;
     memory|pressure|burst)
         args=("$out/core:core" "$out/node:node" examples/loopback.json:fixture bin/isolated-vm/unified/loopcheck:loopcheck scripts/vm/boot.sh:tiny)
         if [[ $1 != memory ]]; then args+=("scripts/vm/boot.sh:$1"); fi
@@ -75,5 +77,5 @@ case "${1:-}" in
             "$p/V2bX.service:etc/systemd/system/V2bX.service" examples/loopback.json:valid.json bin/isolated-vm/unified/loopcheck:loopcheck ;;
     v2bx|v2bx-audit)
         V2BX_EXECUTABLE="$out/node" V2BX_XBOARD_SOURCE="${XBOARD:?provide a clean XBoard checkout}" bash scripts/vm/tasks.sh "$1" ;;
-    *) echo "expected wizard, upgrade, memory, pressure, burst, unit, pair, pair-load, alpine, lxc, mapped, lxc29, soak, soak29, archive, systemd, v2bx or v2bx-audit" >&2; exit 2 ;;
+    *) echo "expected wizard, upgrade, normal, memory, pressure, burst, unit, pair, pair-load, alpine, lxc, mapped, lxc29, soak, soak29, archive, systemd, v2bx or v2bx-audit" >&2; exit 2 ;;
 esac

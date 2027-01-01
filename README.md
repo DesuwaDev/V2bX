@@ -111,6 +111,7 @@ V2bX trace --target 1.1.1.1:53 --network udp
 | 独立 YAML | 以 `.yaml` 或 `.yml` 结尾。支持回环地址的 mixed-port、port、socks-port，必须配置 authentication。先 check，再用 `V2bX server -c 文件名` 启动。独立文件不走 XBoard 上报 |
 | Mihomo 规则 | rule 模式，域名、后缀、关键词、正则、IP-CIDR、源 CIDR、源和目标端口、NETWORK、GEOSITE、GEOIP、RULE-SET、AND、OR、NOT、MATCH。支持 inline、file、HTTPS 的 domain、ipcidr、classical 提供器，支持文本和 YAML |
 | Mihomo DNS | hosts、nameserver、nameserver-policy、顺序备用服务器、fake-ip 和常见的过滤模式。备用仅在主查询失败或无可用地址时使用。没有模拟并发查询及地理筛选 |
+| Mihomo 代理提供器 | `proxy-providers` 支持 inline、file、HTTPS。组内可用 `use`、`include-all`、`include-all-proxies`、`include-all-providers`，按名称和类型过滤。仅限下述 YAML 节点与 TCP 代理 |
 | TCP 代理组 | selector 或 select 选择默认成员，urltest 或 url-test 在使用时按间隔发送 HEAD，fallback 按序切换，load-balance 轮询或按目标散列。建议显式配置自有 URL，默认探测 www.gstatic.com。选择切换通过改配置热重载完成 |
 | 额外保护 | 检查循环、未知成员和过深嵌套。组外不会自动直连。路由代理不支持的 UDP 会被拒绝，独立的 SOCKS5 UDP 和面板链式 UDP 路径不受影响 |
 
@@ -125,7 +126,28 @@ rules:
   - MATCH,DIRECT
 ```
 
-### 解析器与规则集
+#### 从本地或远程加载节点
+
+下面的策略可以放在面板节点的 Mihomo 策略文件中。文件提供器的路径相对于该 YAML，内容为仅含 `proxies` 列表的 YAML。其他规则不会从提供器导入。请将示例代理主机和端口改为实际值，只有指定域名走该代理。
+
+```yaml
+proxy-providers:
+  edge:
+    type: inline
+    payload:
+      - {name: edge-a, type: http, server: proxy.example.net, port: 8080}
+proxy-groups:
+  - {name: selected, type: select, use: [edge], filter: "^edge-"}
+rules:
+  - DOMAIN-SUFFIX,example.org,selected
+  - MATCH,DIRECT
+```
+
+- 使用文件时改为 `type: file` 并用 `path` 替换 payload。远程使用 `type: http`、HTTPS 地址 `url` 和秒数 `interval`，可用 `sha256` 固定摘要。远程源只读进程内存，不按 path 写入磁盘。更新失败保留旧配置。远程订阅只应使用可信来源。
+- 支持 `filter`、`exclude-filter` 的单个 Go 正则和 `exclude-type` 的竖线分隔列表。不支持 Base64 分享链接、多表达式、脚本覆盖、提供器主动健康检查或自定义请求头。提供器内的成员只通过组使用，按内部标签隔离，不能覆盖本地规则里的名称。未引用的提供器、重复名称、空组或不支持的协议会导致检查失败。
+- 最多 16 个提供器，每个文件或远程响应解析前最多 2 MiB、最多 512 条记录，过滤后最多 128 个。整个配置最多 128 个出站含策略组。自动包含多个提供器时按提供器名称排序。指定顺序请使用 `use` 列表。
+
+## 解析器与规则集
 
 - 多个直连出站可分别选择解析器。分支支持解析前可知的域名、网络、端口和来源条件。依赖尚未解析的目的 IP 的分支会拒绝加载。面板指定 DNS 时优先使用面板计划。
 - 现代 `hijack-dns` 或旧 `dns` 出站需放在转发规则之前，由 `port: 53` 或 `protocol: dns` 指定。只接管已认证会话的 TCP/UDP 53 端口，处理 A、AAAA，其他类型返回 NOTIMP。不会修改宿主 DNS 或开放递归解析端口。
@@ -134,6 +156,8 @@ rules:
 - 仍不支持任意 TUN 或透明代理接管、按应用和进程分流、所有端点协议、Clash 控制器、任意嗅探改写、全部插件和所有平台专属功能。使用前请检查具体配置。内核每份 DNS 计划最多 16 个端点，每组最多 64 个成员，urltest 最多 16 个，顶层最多 256 条路由，逻辑规则最多 8 层。
 
 ## 并发和内存
+
+在隔离虚拟机中运行 `script/test-vm.sh normal` 可以复测默认并发。服务限额 384 MiB，16 个本地客户端分别保持 64 条 VLESS TCP 流，验证每条流的内容、热更新和连接回收。该场景与 29 MiB 压力测试独立。普通 VLESS 上传仅在协议允许替换读端且确认是同一条已认证的 TCP 连接时，在等待数据期间归还缓冲区。保留原有的写入、统计、限速和审计流程。
 
 常规配置无需填写并发参数。V2bX 与独立内核使用相同的准入策略。物理内存和可见 cgroup v2 的 `memory.max`、`memory.high` 最小值超过 256 MiB 且可读到实时余量时，不按总内存设置固定的自动并发上限。小内存或限额不明的环境仍使用保守上限。新增请求共享内存余量和文件描述符预算，资源紧张时优先保留已有连接。
 
