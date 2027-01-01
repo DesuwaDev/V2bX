@@ -1,17 +1,20 @@
-# Build go
-FROM golang:1.25.0-alpine AS builder
-WORKDIR /app
+# syntax=docker/dockerfile:1
+FROM golang:1.27-alpine AS builder
+RUN apk add --no-cache git ca-certificates
+WORKDIR /src
+COPY script/desuwa.rev ./script/
+# Mount a read-only repository token for this step only.
+RUN --mount=type=secret,id=desuwa_read_token,required=true \
+    set -eu && sha="$(cat script/desuwa.rev)" && echo "$sha" | grep -Eq '^[a-f0-9]{40}$' && \
+    git init -q /core && git -C /core remote add origin https://github.com/DesuwaDev/Desuwa-Core.git && \
+    auth="$(printf 'x-access-token:%s' "$(cat /run/secrets/desuwa_read_token)" | base64 | tr -d '\n')" && \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+    git -C /core fetch --no-tags --depth=1 origin "$sha" && git -C /core checkout --detach FETCH_HEAD
 COPY . .
-ENV CGO_ENABLED=0
-RUN GOEXPERIMENT=jsonv2 go mod download
-RUN GOEXPERIMENT=jsonv2 go build -v -o V2bX -tags "sing xray hysteria2 with_quic with_grpc with_utls with_wireguard with_acme with_gvisor chain upgrade"
+ARG VERSION=development
+RUN mkdir /out && VERSION="$VERSION" sh script/build-desuwa.sh /core build -o /out/V2bX
 
-# Release
-FROM  alpine
-# 安装必要的工具包
-RUN  apk --update --no-cache add tzdata ca-certificates \
-    && cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime
-RUN mkdir /etc/V2bX/
-COPY --from=builder /app/V2bX /usr/local/bin
-
-ENTRYPOINT [ "V2bX", "server", "--config", "/etc/V2bX/config.json"]
+FROM alpine
+RUN apk add --no-cache tzdata ca-certificates && cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && mkdir /etc/V2bX
+COPY --from=builder --chmod=755 /out/V2bX /usr/local/bin/V2bX
+ENTRYPOINT ["V2bX","server","--config","/etc/V2bX/config.json"]

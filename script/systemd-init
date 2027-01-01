@@ -1,0 +1,27 @@
+test "$$" = 1 || exit 90
+test -f /desuwa-vm-root && grep -qw 'desuwa_vm=1' /proc/cmdline || exit 2
+test "$(ls /sys/class/net)" = lo || exit 2
+# Catch missing libraries while a shell still owns PID 1.
+trap 'echo "guest exit=93"; /bin/busybox poweroff -f' EXIT
+/usr/lib/systemd/systemd --version >/dev/null
+/usr/bin/systemctl --version >/dev/null
+# A minimal, temporary systemd userspace. No host accounts or units are copied.
+mount -t tmpfs tmpfs /run
+mkdir -p /usr/local/V2bX /etc/systemd/system/V2bX.service.d /etc/V2bX /var/lib /var/tmp /var/log /var/cache /root /home /usr/lib/systemd/system
+chmod 1777 /var/tmp
+printf 'desuwa:x:1001:1001:desuwa:/var/lib/desuwa:/bin/false\n' >>/etc/passwd
+printf 'root:x:0:\ndesuwa:x:1001:\ntty:x:5:\nnogroup:x:65534:\n' >/etc/group
+printf 'ID=debian\nNAME=DesuwaGuest\n' >/etc/os-release
+printf 'passwd: files\ngroup: files\nhosts: files\n' >/etc/nsswitch.conf
+printf '[Manager]\nDefaultStandardOutput=tty\nDefaultStandardError=tty\nDefaultTimeoutStartSec=30s\n' >/etc/systemd/system.conf
+# Only dependency stubs. Use the unmodified service template and actual manager.
+for unit in sysinit basic network-online shutdown; do
+    printf '[Unit]\nDescription=VM %s\nDefaultDependencies=no\n' "$unit" >"/etc/systemd/system/$unit.target"
+done
+printf '[Unit]\nDescription=Core lifecycle\nDefaultDependencies=no\n[Service]\nType=oneshot\nExecStart=/bin/sh -eu /scenario\nStandardOutput=tty\nStandardError=tty\nTimeoutStartSec=140s\n' >/etc/systemd/system/vm-test.service
+printf '[Service]\nMemoryMax=64M\nMemorySwapMax=0\nTasksMax=64\nStandardOutput=append:/run/service.log\nStandardError=append:/run/service.log\nEnvironment=GOMAXPROCS=1\n' >/etc/systemd/system/V2bX.service.d/limits.conf
+cp /valid.json /etc/V2bX/config.json
+chmod 644 /etc/V2bX/config.json
+chmod 644 /etc/systemd/system/V2bX.service
+ln -s /proc/mounts /etc/mtab
+exec /usr/lib/systemd/systemd --system --unit=vm-test.service --log-level=info --log-target=console

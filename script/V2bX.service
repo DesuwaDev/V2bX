@@ -1,0 +1,22 @@
+[Unit]
+Description=V2bX with Desuwa Core
+After=network.target nss-lookup.target
+
+[Service]
+Type=exec
+WorkingDirectory=/usr/local/V2bX
+RuntimeDirectory=V2bX
+RuntimeDirectoryMode=0700
+UMask=0077
+EnvironmentFile=-/etc/default/V2bX
+ExecStartPre=/usr/local/V2bX/V2bX check -c /etc/V2bX/config.json
+ExecStart=/usr/local/V2bX/V2bX server -c /etc/V2bX/config.json --reload-dir /run/V2bX --panel-wait 60s
+ExecStartPost=/usr/local/V2bX/V2bX ready --reload-dir /run/V2bX --pid ${MAINPID} --wait 90s
+ExecReload=/usr/local/V2bX/V2bX reload --reload-dir /run/V2bX
+Restart=on-failure
+RestartSec=3s
+TimeoutStartSec=110s
+TimeoutStopSec=60s
+
+[Install]
+WantedBy=multi-user.target

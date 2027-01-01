@@ -1,4 +1,4 @@
-//go:build upgrade && unix
+//go:build unix
 
 package upgrade
 

@@ -1,0 +1,8 @@
+.git
+.desuwa-core
+build_assets
+*.key
+*.pem
+*.crt
+.env
+V2bX

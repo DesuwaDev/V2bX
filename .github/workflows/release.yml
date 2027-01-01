@@ -14,10 +14,6 @@ on:
 permissions:
   contents: write
 
-env:
-  # every core and feature upstream builds, plus this fork's modules (module/)
-  TAGS: sing xray hysteria2 with_quic with_grpc with_utls with_wireguard with_acme with_gvisor chain upgrade audit
-
 jobs:
   build:
     strategy:
@@ -35,6 +31,23 @@ jobs:
       GOEXPERIMENT: jsonv2
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - id: core_ref
+        name: Resolve Desuwa revision
+        run: |
+          sha=$(cat script/desuwa.rev)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: DesuwaDev/Desuwa-Core
+          token: ${{ secrets.DESUWA_CORE_READ_TOKEN }}
+          ref: ${{ steps.core_ref.outputs.sha }}
+          path: .desuwa-core
+          persist-credentials: false
 
       - name: Version
         run: |
@@ -49,21 +62,31 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.27.x'
+          cache: false
 
-      - name: Test
+      - name: Check adapter and compile VM tests
         if: matrix.goarch == 'amd64'
-        run: GOOS= GOARCH= go test -count=1 -tags "$TAGS" ./module/... ./core/ ./common/counter/
+        run: |
+          sh script/build-desuwa.sh .desuwa-core vet
+          sh script/build-desuwa.sh .desuwa-core test -o "$RUNNER_TEMP/v2bx.test"
 
       - name: Build
         run: |
           mkdir -p build_assets
-          go build -v -o build_assets/V2bX -tags "$TAGS" -trimpath \
-            -ldflags "-X 'github.com/InazumaV/V2bX/cmd.version=$version' -s -w -buildid="
+          VERSION="$version" sh script/build-desuwa.sh .desuwa-core build -o build_assets/V2bX
+          chmod 755 build_assets/V2bX
+          go version -m build_assets/V2bX > "$RUNNER_TEMP/modules"
+          grep -q 'github.com/DesuwaDev/Desuwa-Core' "$RUNNER_TEMP/modules"
+          if grep -Eq 'github.com/(xtls/xray-core|sagernet/sing-box|apernet/hysteria/core)' "$RUNNER_TEMP/modules"; then exit 1; fi
 
       - name: Package
         run: |
           cp README.md LICENSE build_assets/
+          cp script/{deploy.sh,V2bX.sh,V2bX.openrc,V2bX.service} build_assets/
+          bash -n script/install.sh
+          bash -n script/V2bX.sh
+          sh -n script/deploy.sh
           cp example/*.json build_assets/
           for name in geoip geosite; do
             curl -fsSL "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/$name.dat" -o "build_assets/$name.dat"

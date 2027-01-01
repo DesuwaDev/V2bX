@@ -1,89 +1,84 @@
-# V2bX
+# V2bX · Desuwa Core
 
-[![](https://img.shields.io/badge/TgChat-UnOfficialV2Board%E4%BA%A4%E6%B5%81%E7%BE%A4-green)](https://t.me/unofficialV2board)
-[![](https://img.shields.io/badge/TgChat-YuzukiProjects%E4%BA%A4%E6%B5%81%E7%BE%A4-blue)](https://t.me/YuzukiProjects)
+Linux 节点程序。每个架构生成一份静态二进制，节点、用户、监听器、流量和上报由同一个进程管理。启动入口为 `V2bX server`。旧配置里的 `sing`、`xray`、`hysteria2` 用于识别配置格式，运行时统一使用 Desuwa。
 
-A V2board node server based on multi core, modified from XrayR.  
-一个基于多种内核的V2board节点服务端，修改自XrayR，支持V2ay,Trojan,Shadowsocks协议。
+## 从 XBoard 接入
 
-**注意： 本项目需要搭配[修改版V2board](https://github.com/wyx2685/v2board)**
+1. 检查服务端口、节点 ID、证书路径和监听地址。面板中的连接端口可与服务端口不同，端口映射由部署环境负责。
+2. 确认发布包及其 SHA-256。解压对应架构的 ZIP 后，使用 `sh ./deploy.sh` 离线安装。首次安装保留示例配置，配置完成后启动。在线安装脚本 `script/install.sh` 需要 Bash 和包含新部署文件的版本。
+3. 在交互终端运行 `V2bX configure --check-panel`，或按 `example/config.json` 填写配置。向导支持多个节点。每个节点使用 `ApiKey` 或 `ApiKeyEnv` 之一。请限制配置及密钥文件权限。非交互模式使用环境变量 `V2BX_TOKEN`。
+4. 运行下列命令复核。直接运行二进制时，安装目录为 `/usr/local/V2bX`。
 
-## 本分支
-
-在 [wyx2685/V2bX](https://github.com/wyx2685/V2bX) 之上，原有内核和功能不变，另外：
-
-* **模块**：额外功能放在 `module/` 下，各自一个编译标签，不带标签编译时一行代码都不进程序（见 `module/module.go`）。
-  删一个模块 = 删掉它的目录和 `module/imports/` 里对应的一个文件。
-* **链式代理**（`chain` 模块）：每条链路在用户的客户端里是一个独立的节点。用户用这条链路的专属密钥连入口节点，
-  连接依次经过面板指定的其它节点再出去，互联网看到的是最后一个节点的地址；用自己原来的密钥连入口则照常直连。
-  一个入口可以挂多条链路，只有入口节点需要本程序，经过的节点照常对接即可。
-  出错时一律拒绝链路的连接，绝不从入口直接出去。
-* **在线更新**（`upgrade` 模块）：管理员在面板上点「更新」，节点才从本仓库的 Release 下载新版本（不会自己更新），
-  校验 SHA-256、试运行后原地替换并重启；新版本起不来就换回旧版本并告诉面板原因。每点一次只试一次，
-  失败了不会自己反复重试。不留下任何旧文件：下载的文件在重启前删掉，旧程序和更新记录在新程序跑起来后删掉。只认本仓库的发布（或 `V2BX_RELEASES` 指向的镜像），
-  面板只能选版本，不能让节点去下载别的程序。
-* 每次请求面板都带上程序版本、内核和已编入的模块（`X-V2bX-*` 请求头），面板据此只要求节点做它能做的事。
-* 多内核时自动选内核的结果固定（原来每次启动可能不同）。
-
-## 特点
-
-* 永久开源且免费。
-* 支持Vmess/Vless, Trojan， Shadowsocks, Hysteria1/2多种协议。
-* 支持Vless和XTLS等新特性。
-* 支持单实例对接多节点，无需重复启动。
-* 支持限制在线IP。
-* 支持限制Tcp连接数。
-* 支持节点端口级别、用户级别限速。
-* 配置简单明了。
-* 修改配置自动重启实例。
-* 支持多种内核，易扩展。
-* 支持条件编译，可仅编译需要的内核。
-
-## 功能介绍
-
-| 功能        | v2ray | trojan | shadowsocks | hysteria1/2 |
-|-----------|-------|--------|-------------|----------|
-| 自动申请tls证书 | √     | √      | √           | √        |
-| 自动续签tls证书 | √     | √      | √           | √        |
-| 在线人数统计    | √     | √      | √           | √        |
-| 审计规则      | √     | √      | √           | √         |
-| 自定义DNS    | √     | √      | √           | √        |
-| 在线IP数限制   | √     | √      | √           | √        |
-| 连接数限制     | √     | √      | √           | √         |
-| 跨节点IP数限制  |√      |√       |√            |√          |
-| 按照用户限速    | √     | √      | √           | √         |
-| 动态限速(未测试) | √     | √      | √           | √         |
-
-## TODO
-
-- [ ] 重新实现动态限速
-- [ ] 完善使用文档
-
-## 软件安装
-
-### 一键安装 / 更新 / 替换官方版
-
-```
-bash <(curl -Ls https://raw.githubusercontent.com/DesuwaDev/V2bX/dev_new/script/install.sh)
+```sh
+V2bX check -c /etc/V2bX/config.json
+V2bX check --panel -c /etc/V2bX/config.json
+V2bX start
+V2bX ready
+V2bX status
+V2bX reload
+V2bX log
 ```
 
-装在官方 V2bX（V2bX-script）的同一位置，`/etc/V2bX` 的配置原样保留，之后 `V2bX update` 也从本仓库更新。
-新程序先下载到临时目录、校验 SHA-256、试运行，才替换；新程序没能稳定运行时自动换回原程序，
-稳定运行后原程序删掉，不留备份。
+本地检查不请求面板。在线检查会读取面板快照，不打开业务端口、不签发证书、不执行更新。面板地址使用 HTTPS，回环测试允许 HTTP。检查命令需要能读取密钥及证书。使用环境变量时，也要给检查命令提供同一个变量。
 
-### 手动安装
+### 小内存机器离线安装
 
-[手动安装教程](https://v2bx.v-50.me/v2bx/v2bx-xia-zai-he-an-zhuang/install/manual)
+在私有临时目录中核对 ZIP 与发布方提供的校验值后，按下列步骤安装。ARM64 使用对应文件名。此方式从 ZIP 直接写入安装目录，可以避免在内存文件系统中重复存放解压后的程序。
 
-## 构建
-``` bash
-# 通过-tags选项指定要编译的内核， 可选 xray， sing, hysteria2；以及模块，可选 chain, upgrade
-GOEXPERIMENT=jsonv2 go build -v -o build_assets/V2bX -tags "sing xray hysteria2 with_quic with_grpc with_utls with_wireguard with_acme with_gvisor chain upgrade" -trimpath -ldflags "-X 'github.com/InazumaV/V2bX/cmd.version=$version' -s -w -buildid="
+```sh
+archive=V2bX-linux-64.zip
+unzip -p "$archive" deploy.sh >deploy.sh && sh ./deploy.sh --zip "$archive"
 ```
 
-## 配置文件及详细使用教程
+原有配置和 Geo 文件会保留。新装时仅复制默认配置。需要旧版 Hysteria2 Geo 规则的节点，请从经过验证的 ZIP 手动提取所需的 `geoip.dat` 和 `geosite.dat` 至规则使用的目录，避免覆盖原有数据。首次下载前确认 Release 含 Desuwa 部署脚本，推送 main 不会生成 Release。
 
-[详细使用教程](https://v2bx.v-50.me/)
+### 运行环境
+
+- systemd 使用 `/etc/default/V2bX`，OpenRC 使用 `/etc/conf.d/V2bX`。令牌使用简单的 `V2BX_TOKEN=值` 格式。OpenRC 的日志在 `/var/log/V2bX.log`。
+- Alpine 的离线部署脚本使用 POSIX sh。安装 Bash 后可用交互管理菜单。未运行服务管理器的容器请前台运行 `/usr/local/V2bX/V2bX server -c /etc/V2bX/config.json`，由容器管理程序控制启停。需要开机自启时，先在容器内正常启动 OpenRC，再执行部署脚本。
+- 启动检查会等待监听器就绪。端口冲突、错误密钥和无效配置会导致启动失败。更新运行中的服务时先预检，失败保留旧配置。新服务未就绪会恢复旧程序和服务定义。停止的服务在更新后保持停止。
+- 初始证书可通过 `CertMode=file` 指定。自签模式为 `self`。HTTP 与 DNS 自动签发依赖运行环境提供 `lego`，需预先配置域名和账号。证书续签与系统时间同步应在实际部署环境复核。
+
+## 节点和面板同步
+
+| 功能 | 规则 |
+| --- | --- |
+| 协议 | Shadowsocks、VLESS、VMess、Hysteria 1/2、Trojan、TUIC v5、AnyTLS、Naive、HTTP、SOCKS。各自的传输和 TLS 组合见内核兼容性表 |
+| 端口 | 省略 `ListenPort` 时跟随面板的 `server_port`。显式指定表示本地覆盖。`ListenIP` 由本地设置。端口冲突保留正在工作的配置，后续轮询重试 |
+| 用户和用量 | 同步用户和限额。拉取、上报分别使用 `pull_interval`、`push_interval`。支持状态、在线设备、流量补报和按用户关闭记录 |
+| 规则和链路 | 支持 `routes`、`custom_routes`、`custom_outbounds`、`chains`。链路缺失、用户与链路不匹配会拒绝更新。链路 UDP 需显式开启 `ChainUDP` 并核实下一跳支持 |
+| 审计 | 面板可通过响应头切换，节点设置 `Audit=false` 可关闭。审计涉及来源和访问目标。默认不保存待报审计到磁盘。持久化需指定私有 `StateDir` 和 `AuditPersist` |
+| 管理更新 | `Upgrade=false` 禁止由面板请求更新。开启后只有面板明确请求时才会尝试。更新校验版本、内核标识和 SHA-256，按票据回传失败信息 |
+| 本地变更 | 默认监视主配置和本地 Include。支持原子替换、失败重试和显式重载。协议或身份等无法热切换的改动需重启 |
+
+## 迁移边界
+
+升级前保留旧程序、配置、证书和状态目录。先在隔离节点核对旧配置的实际行为。配置名称兼容不保证第三方内核的任意 JSON、YAML、插件或任意传输组合可用。
+
+- 兼容旧的平铺字段及 `ApiConfig`、`Options`、`SingOptions`、`XrayOptions`。支持本地 Include、部分本地 DNS 和拦截规则、Hysteria2 的部分 QUIC 窗口及 ACL。
+- 旧版任意入站、复杂条件出站、Fallback、独立 IP 记录器、内置 NTP、关闭 IV 校验和部分 Hysteria2 解析器或伪装配置仍有迁移限制。遇到未支持的配置时，先核对规则和运行要求，不要直接删除限制项绕过检查。
+- 单项测试通过不能替代公网、多日负载、原生 ARM 和实际宿主策略下的验收。小内存节点还应监测 `memory.events`、文件描述符、连接上限和存储空间。向服务进程发送 USR1 可查看各节点会话、流、拒绝数量及内存软上限。
+
+## 构建和复测
+
+使用 Go 1.27 和有权读取的 Desuwa-Core 工作树。将两个仓库放在同级目录，将内核检出到 `script/desuwa.rev` 指定的提交。脚本校验内核提交及受跟踪文件，并统一启用 `with_utls`。Docker 构建读取 BuildKit 密钥 `desuwa_read_token`，GitHub Actions 使用只读仓库密钥 `DESUWA_CORE_READ_TOKEN`。切勿向公开仓库提交内核源码或令牌。
+
+```sh
+make CORE=../Desuwa-Core
+make vet CORE=../Desuwa-Core
+GOARCH=arm64 make CORE=../Desuwa-Core OUT=build_assets/V2bX-arm64
+make vm-payload CORE=../Desuwa-Core
+```
+
+按照内核的 VM-VALIDATION.md 准备 KVM、离线依赖和已校验的测试程序。下列脚本只向一次性虚拟机传入测试夹具。各场景串行执行，禁止将 guest 脚本直接放到宿主执行。
+
+```sh
+export CORE=../Desuwa-Core XBOARD=../xboard
+for scenario in unit pair alpine lxc mapped systemd v2bx v2bx-audit soak; do
+  bash script/test-vm.sh "$scenario" || exit 1
+done
+V2BX_ZIP="$PWD/V2bX-linux-64.zip" bash script/test-vm.sh archive
+```
 
 ## 免责声明
 

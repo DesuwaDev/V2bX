@@ -205,6 +205,11 @@ EOF
 }
 
 generate_config_file() {
+    if /usr/local/V2bX/V2bX version 2>/dev/null | grep -q 'Desuwa Core'; then
+        /usr/local/V2bX/V2bX configure --check-panel -c /etc/V2bX/config.json || return 1
+        v2bx restart
+        return
+    fi
     echo -e "${yellow}V2bX 配置文件生成向导${plain}"
     echo -e "${red}请阅读以下注意事项：${plain}"
     echo -e "${red}1. 目前该功能正处测试阶段${plain}"

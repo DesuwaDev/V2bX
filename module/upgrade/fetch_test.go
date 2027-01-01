@@ -1,4 +1,4 @@
-//go:build upgrade && linux
+//go:build linux
 
 package upgrade
 
@@ -18,7 +18,7 @@ func releaseServer(t *testing.T, version, prints string, breakSum bool) *httptes
 	if err != nil {
 		t.Skip(err)
 	}
-	program := []byte("#!/bin/sh\necho 'V2bX " + prints + " (A V2board backend based on multi core)'\n")
+	program := []byte("#!/bin/sh\necho 'V2bX " + prints + " (Desuwa Core fixture)'\n")
 	archive := zipWith(t, map[string][]byte{"V2bX": program, "LICENSE": []byte("l")})
 	sum := sha256.Sum256(archive)
 	dgst := "SHA2-256= " + hex.EncodeToString(sum[:]) + "\n"
@@ -46,10 +46,11 @@ func TestFetch(t *testing.T) {
 		ask      string
 		ok       bool
 	}{
-		"a good release":         {version, false, version, true},
-		"a checksum that's off":  {version, true, version, false},
-		"another version inside": {"20261016-aaaaaaa", false, version, false},
-		"a version not released": {version, false, "20261018-ccccccc", false},
+		"a good release":                       {version, false, version, true},
+		"a checksum that's off":                {version, true, version, false},
+		"a longer version matching the prefix": {version + "0", false, version, false},
+		"another version inside":               {"20261016-aaaaaaa", false, version, false},
+		"a version not released":               {version, false, "20261018-ccccccc", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := releaseServer(t, version, c.prints, c.breakSum)

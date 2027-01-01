@@ -1,5 +1,3 @@
-//go:build upgrade
-
 // Package upgrade puts another release of this program in its place when the panel asks
 // ("X-V2bX-Upgrade: <version>" and "X-V2bX-Upgrade-Ticket: <ticket>" on an answer to a node's
 // config request: an admin clicked 更新 for the node), and never by itself.
@@ -16,6 +14,7 @@ package upgrade
 
 import (
 	"archive/zip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -62,7 +61,7 @@ var (
 )
 
 func init() {
-	module.Register(Feature, "sing", "xray", "hysteria2")
+	module.Register(Feature, "desuwa")
 	panel.OnAnswer(func(_ int, header http.Header) {
 		if version := header.Get("X-V2bX-Upgrade"); version != "" {
 			ask(version, header.Get("X-V2bX-Upgrade-Ticket"))
@@ -251,8 +250,10 @@ func fetch(version, dir string) (string, error) {
 	if err := extract(archive, "V2bX", next, 400<<20); err != nil {
 		return "", err
 	}
-	out, err := exec.Command(next, "version").CombinedOutput()
-	if err != nil || !strings.Contains(string(out), version) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, next, "version").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "V2bX "+version+" (Desuwa Core ") {
 		return "", fmt.Errorf("the downloaded program doesn't run here or isn't %s (%s)", version, oneLine(string(out)))
 	}
 	return next, nil

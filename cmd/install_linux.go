@@ -1,62 +1,40 @@
 package cmd
 
 import (
-	"fmt"
-	"os"
-	"strings"
-
-	"github.com/InazumaV/V2bX/common/exec"
+	"errors"
 	"github.com/spf13/cobra"
+	"os"
 )
 
-var targetVersion string
-
-var (
-	updateCommand = cobra.Command{
-		Use:   "update",
-		Short: "Update V2bX version",
-		Run: func(_ *cobra.Command, _ []string) {
-			exec.RunCommandStd("bash",
-				"<(curl -Ls https://raw.githubusercontents.com/InazumaV/V2bX-script/master/install.sh)",
-				targetVersion)
-		},
-		Args: cobra.NoArgs,
-	}
-	uninstallCommand = cobra.Command{
-		Use:   "uninstall",
-		Short: "Uninstall V2bX",
-		Run:   uninstallHandle,
-	}
-)
-
+// Use the installed manager for updates and interactive removal. In particular,
+// an absent manager or a negative confirmation must not delete configuration.
 func init() {
-	updateCommand.PersistentFlags().StringVar(&targetVersion, "version", "", "update target version")
-	command.AddCommand(&updateCommand)
-	command.AddCommand(&uninstallCommand)
-}
-
-func uninstallHandle(_ *cobra.Command, _ []string) {
-	var yes string
-	fmt.Println(Warn("确定要卸载 V2bX 吗?(Y/n)"))
-	fmt.Scan(&yes)
-	if strings.ToLower(yes) != "y" {
-		fmt.Println("已取消卸载")
+	var version string
+	for _, name := range []string{"update", "uninstall"} {
+		c := &cobra.Command{Use: name, Short: name + " via the installed V2bX manager", Args: cobra.NoArgs,
+			RunE: func(*cobra.Command, []string) error {
+				const manager = "/usr/bin/V2bX"
+				binary, e := os.Executable()
+				if e != nil {
+					return e
+				}
+				self, e := os.Stat(binary)
+				if e != nil {
+					return e
+				}
+				m, e := os.Stat(manager)
+				if e != nil || os.SameFile(m, self) {
+					return errors.New("V2bX management script is not installed")
+				}
+				args := []string{name}
+				if name == "update" && version != "" {
+					args = append(args, version)
+				}
+				return runTool(manager, args...)
+			}}
+		if name == "update" {
+			c.Flags().StringVar(&version, "version", "", "target release")
+		}
+		command.AddCommand(c)
 	}
-	_, err := exec.RunCommandByShell("systemctl stop V2bX&&systemctl disable V2bX")
-	if err != nil {
-		fmt.Println(Err("exec cmd error: ", err))
-		fmt.Println(Err("卸载失败"))
-		return
-	}
-	_ = os.RemoveAll("/etc/systemd/system/V2bX.service")
-	_ = os.RemoveAll("/etc/V2bX/")
-	_ = os.RemoveAll("/usr/local/V2bX/")
-	_ = os.RemoveAll("/bin/V2bX")
-	_, err = exec.RunCommandByShell("systemctl daemon-reload&&systemctl reset-failed")
-	if err != nil {
-		fmt.Println(Err("exec cmd error: ", err))
-		fmt.Println(Err("卸载失败"))
-		return
-	}
-	fmt.Println(Ok("卸载成功"))
 }

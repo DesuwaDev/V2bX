@@ -1,0 +1,57 @@
+#!/sbin/openrc-run
+description="V2bX with Desuwa Core"
+directory="/usr/local/V2bX"
+command="/usr/local/V2bX/V2bX"
+command_args="server -c /etc/V2bX/config.json --reload-dir /run/V2bX --panel-wait 60s"
+supervisor=supervise-daemon
+pidfile=/run/V2bX.supervisor.pid
+respawn_delay=2
+respawn_max=5
+respawn_period=60
+retry="TERM/45/KILL/5"
+output_log=/var/log/V2bX.log
+error_log=/var/log/V2bX.log
+extra_started_commands="ready reload"
+
+depend() {
+    use net
+    after firewall
+}
+
+check_config() {
+    (cd "$directory" && "$command" check -c /etc/V2bX/config.json)
+}
+
+start_pre() {
+    # OpenRC sources /etc/conf.d/V2bX, including assignments without export.
+    if [ -n "${V2BX_TOKEN:-}" ]; then export V2BX_TOKEN; fi
+    checkpath -d -m 0700 /run/V2bX || return 1
+    checkpath -f -m 0600 /var/log/V2bX.log || return 1
+    check_config
+}
+
+ready() {
+    local child i=0
+    while [ "$i" -lt 30 ]; do
+        child=$(service_get_value child_pid)
+        case "$child" in
+            ''|*[!0-9]*|0|1) ;;
+            *) "$command" ready --reload-dir /run/V2bX --pid "$child" --wait 90s
+               return $? ;;
+        esac
+        sleep 0.1
+        i=$((i+1))
+    done
+    return 1
+}
+
+start_post() {
+    ready && return 0
+    eerror "V2bX failed to start. See /var/log/V2bX.log"
+    default_stop
+    return 1
+}
+
+reload() {
+    check_config && "$command" reload --reload-dir /run/V2bX
+}

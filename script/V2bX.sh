@@ -11,7 +11,12 @@ plain='\033[0m'
 [[ $EUID -ne 0 ]] && echo -e "${red}错误: ${plain} 必须使用root用户运行此脚本！\n" && exit 1
 
 # check os
-if [[ -f /etc/redhat-release ]]; then
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+if [[ -f /etc/alpine-release ]]; then
+    release=alpine
+elif [[ -f /etc/debian_version ]]; then
+    release=debian
+elif [[ -f /etc/redhat-release ]]; then
     release="centos"
 elif cat /etc/issue | grep -Eqi "alpine"; then
     release="alpine"
@@ -97,39 +102,38 @@ before_show_menu() {
     show_menu
 }
 
+run_installer() (
+    local candidate
+    candidate=$(mktemp) || exit 1
+    trap 'rm -f "$candidate"' EXIT
+    curl -fsSL --retry 2 https://raw.githubusercontent.com/DesuwaDev/V2bX/main/script/install.sh -o "$candidate" &&
+        test -s "$candidate" && bash -n "$candidate" && bash "$candidate" "$@"
+)
+
 install() {
-    bash <(curl -Ls https://raw.githubusercontent.com/DesuwaDev/V2bX/dev_new/script/install.sh)
-    if [[ $? == 0 ]]; then
-        if [[ $# == 0 ]]; then
-            start
-        else
-            start 0
-        fi
-    fi
+    run_installer
 }
 
 update() {
+    local version
     if [[ $# == 0 ]]; then
-        echo && echo -n -e "输入指定版本(默认最新版): " && read version
+        echo && echo -n -e "输入指定版本(默认最新版): " && read -r version
     else
         version=$2
     fi
-    bash <(curl -Ls https://raw.githubusercontent.com/DesuwaDev/V2bX/dev_new/script/install.sh) $version
-    if [[ $? == 0 ]]; then
-        echo -e "${green}更新完成，已自动重启 V2bX，请使用 V2bX log 查看运行日志${plain}"
-        exit
+    if run_installer "$version"; then
+        echo -e "${green}更新完成，服务保持更新前的启停状态${plain}"
+        exit 0
     fi
-
-    if [[ $# == 0 ]]; then
-        before_show_menu
-    fi
+    if [[ $# == 0 ]]; then before_show_menu; fi
+    return 1
 }
 
 config() {
-    echo "V2bX在修改配置后会自动尝试重启"
+    echo "保存后校验并重载，校验失败会保留旧配置"
     vi /etc/V2bX/config.json
-    sleep 2
-    restart
+    /usr/local/V2bX/V2bX check --panel -c /etc/V2bX/config.json || return 1
+    if check_status; then /usr/local/V2bX/V2bX reload --reload-dir /run/V2bX || return 1; fi
     check_status
     case $? in
         0)
@@ -157,7 +161,7 @@ uninstall() {
         return 0
     fi
     if [[ x"${release}" == x"alpine" ]]; then
-        service V2bX stop
+        rc-service V2bX stop
         rc-update del V2bX
         rm /etc/init.d/V2bX -f
     else
@@ -186,7 +190,7 @@ start() {
         echo -e "${green}V2bX已运行，无需再次启动，如需重启请选择重启${plain}"
     else
         if [[ x"${release}" == x"alpine" ]]; then
-            service V2bX start
+            rc-service V2bX start
         else
             systemctl start V2bX
         fi
@@ -206,7 +210,7 @@ start() {
 
 stop() {
     if [[ x"${release}" == x"alpine" ]]; then
-        service V2bX stop
+        rc-service V2bX stop
     else
         systemctl stop V2bX
     fi
@@ -225,7 +229,7 @@ stop() {
 
 restart() {
     if [[ x"${release}" == x"alpine" ]]; then
-        service V2bX restart
+        rc-service V2bX restart
     else
         systemctl restart V2bX
     fi
@@ -243,7 +247,7 @@ restart() {
 
 status() {
     if [[ x"${release}" == x"alpine" ]]; then
-        service V2bX status
+        rc-service V2bX status
     else
         systemctl status V2bX --no-pager -l
     fi
@@ -288,7 +292,7 @@ disable() {
 
 show_log() {
     if [[ x"${release}" == x"alpine" ]]; then
-        echo -e "${red}alpine系统暂不支持日志查看${plain}\n" && exit 1
+        tail -n 100 -f /var/log/V2bX.log
     else
         journalctl -u V2bX.service -e --no-pager -f
     fi
@@ -302,15 +306,17 @@ install_bbr() {
 }
 
 update_shell() {
-    wget -O /usr/bin/V2bX -N --no-check-certificate https://raw.githubusercontent.com/DesuwaDev/V2bX/dev_new/script/V2bX.sh
-    if [[ $? != 0 ]]; then
-        echo ""
-        echo -e "${red}下载脚本失败，请检查本机能否连接 Github${plain}"
-        before_show_menu
-    else
-        chmod +x /usr/bin/V2bX
-        echo -e "${green}升级脚本成功，请重新运行脚本${plain}" && exit 0
+    local candidate
+    candidate=$(mktemp /usr/bin/.V2bX-menu.XXXXXXXX) || return 1
+    if curl -fsSL --retry 2 https://raw.githubusercontent.com/DesuwaDev/V2bX/main/script/V2bX.sh -o "$candidate" &&
+       grep -q '^#!/bin/bash' "$candidate" && bash -n "$candidate" &&
+       chmod 755 "$candidate" && mv -f "$candidate" /usr/bin/V2bX; then
+        echo -e "${green}升级脚本成功，请重新运行脚本${plain}"
+        exit 0
     fi
+    rm -f "$candidate"
+    echo -e "${red}下载或检查脚本失败，原脚本已保留${plain}"
+    return 1
 }
 
 # 0: running, 1: not running, 2: not installed
@@ -318,20 +324,12 @@ check_status() {
     if [[ ! -f /usr/local/V2bX/V2bX ]]; then
         return 2
     fi
-    if [[ x"${release}" == x"alpine" ]]; then
-        temp=$(service V2bX status | awk '{print $3}')
-        if [[ x"${temp}" == x"started" ]]; then
-            return 0
-        else
-            return 1
-        fi
+    if [[ -f /run/openrc/softlevel ]]; then
+        rc-service V2bX status >/dev/null 2>&1
+    elif [[ -d /run/systemd/system ]]; then
+        systemctl is-active --quiet V2bX
     else
-        temp=$(systemctl status V2bX | grep Active | awk '{print $3}' | cut -d "(" -f2 | cut -d ")" -f1)
-        if [[ x"${temp}" == x"running" ]]; then
-            return 0
-        else
-            return 1
-        fi
+        return 1
     fi
 }
 
@@ -617,6 +615,11 @@ EOF
 }
 
 generate_config_file() {
+    if /usr/local/V2bX/V2bX version 2>/dev/null | grep -q 'Desuwa Core'; then
+        /usr/local/V2bX/V2bX configure --check-panel -c /etc/V2bX/config.json || return 1
+        if check_status; then v2bx reload; else v2bx start; fi
+        return
+    fi
     echo -e "${yellow}V2bX 配置文件生成向导${plain}"
     echo -e "${red}请阅读以下注意事项：${plain}"
     echo -e "${red}1. 目前该功能正处测试阶段${plain}"
@@ -1018,20 +1021,18 @@ show_menu() {
 
 if [[ $# > 0 ]]; then
     case $1 in
-        "start") check_install 0 && start 0 ;;
-        "stop") check_install 0 && stop 0 ;;
-        "restart") check_install 0 && restart 0 ;;
-        "status") check_install 0 && status 0 ;;
+        server|run|check|configure|version|ready|synctime|x25519|start|stop|status|restart|log)
+            exec /usr/local/V2bX/V2bX "$@" ;;
+        reload)
+            shift
+            exec /usr/local/V2bX/V2bX reload --reload-dir /run/V2bX "$@" ;;
         "enable") check_install 0 && enable 0 ;;
         "disable") check_install 0 && disable 0 ;;
-        "log") check_install 0 && show_log 0 ;;
         "update") check_install 0 && update 0 $2 ;;
         "config") config $* ;;
         "generate") generate_config_file ;;
         "install") check_uninstall 0 && install 0 ;;
         "uninstall") check_install 0 && uninstall 0 ;;
-        "x25519") check_install 0 && generate_x25519_key 0 ;;
-        "version") check_install 0 && show_V2bX_version 0 ;;
         "update_shell") update_shell ;;
         *) show_usage
     esac
