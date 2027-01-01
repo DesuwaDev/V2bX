@@ -13,6 +13,7 @@ ExecStartPre=/usr/local/V2bX/V2bX check -c /etc/V2bX/config.json
 ExecStart=/usr/local/V2bX/V2bX server -c /etc/V2bX/config.json --reload-dir /run/V2bX --panel-wait 60s
 ExecStartPost=/usr/local/V2bX/V2bX ready --reload-dir /run/V2bX --pid ${MAINPID} --wait 90s
 ExecReload=/usr/local/V2bX/V2bX reload --reload-dir /run/V2bX
+LimitNOFILE=infinity
 Restart=on-failure
 RestartSec=3s
 TimeoutStartSec=110s

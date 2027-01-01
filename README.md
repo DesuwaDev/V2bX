@@ -61,11 +61,12 @@ unzip -p "$archive" deploy.sh >deploy.sh && sh ./deploy.sh --zip "$archive"
 
 ## 并发和内存
 
-常规配置无需填写并发参数。V2bX 与独立内核共用自动预算，按可见内存、cgroup v2 限额及进程文件描述符软上限动态调整。多个节点共享资源，调低预算不会中断已有连接。
+常规配置无需填写并发参数。V2bX 与独立内核使用相同的准入策略。物理内存和可见 cgroup v2 的 `memory.max`、`memory.high` 最小值超过 256 MiB 且可读到实时余量时，不按总内存设置固定的自动并发上限。小内存或限额不明的环境仍使用保守上限。新增请求共享内存余量和文件描述符预算，资源紧张时优先保留已有连接。
 
 - 节点的 `DesuwaOptions` 下可设置 `max_sessions`、`max_streams`、`max_udp_streams`。省略时继承所选内核配置，未配置或显式填 0 时自动调节。正数表示该节点对应的手动上限。旧配置中的正数仍然生效。
 - 根级 `max_total_sessions`、`max_total_streams`、`max_total_udp_streams` 为额外的进程上限，默认 0。UDP 关联也占用流名额。XBoard 和本地配置中的限速、设备数、用户并发限制继续生效。
-- 向服务进程发送 USR1，可查看共享的 `auto_sessions`、`auto_streams`、`auto_udp`、`fd_budget` 及实际用量。自动额度属于估算值，实时内存压力、文件描述符和单连接的协议限制都可能使实际并发更低。
+- systemd 模板使用 `LimitNOFILE=infinity`，OpenRC 继承系统设置。内核尊重进程实际文件描述符软上限，手动设置正数也不能跳过资源保护。QUIC 会话共享套接字，XHTTP 按实际接入的 TCP 套接字预留，UDP 关联不与出站流重复预留。
+- 向服务进程发送 USR1 可查看 `auto_sessions`、`auto_streams`、`auto_udp` 与已用数量。`pressure_only=true` 时三项自动上限为 0，表示无固定的自动数量上限。对照 `fd_budget`（预算）、`fd_open`（采样值，0 表示不可用）和 `fd_estimate`（估算用量）可排查文件描述符不足。单连接协议限制继续生效。
 
 V2bX 和独立内核共用 Go 内存预算。两者按可见物理内存和 cgroup v2 祖先限额自动调整，保留更小的显式设置。预算只约束 Go 运行时的回收目标。进程驻留内存、整个服务组和包含安装过程的容器峰值是三种不同的读数。
 
