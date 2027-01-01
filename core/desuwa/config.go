@@ -48,7 +48,7 @@ type options struct {
 	CheckpointSeconds                                                                                 int
 	EnableProxyProtocol, EnableFallback, EnableTFO, TCPFastOpen, EnableUot, EnableDNS, DisableIVCheck bool
 	EnableSniff, SniffEnabled, SniffOverrideDestination, DisableSniffing                              *bool
-	DNSType, DomainStrategy, Hysteria2ConfigPath                                                      string
+	DNSType, DomainStrategy, Hysteria2ConfigPath, OutboundFamily                                      string
 	ReportMinTraffic, MinReportTraffic, DeviceOnlineMinTraffic                                        int64
 	LimitConfig                                                                                       conf.LimitConfig
 	CertConfig                                                                                        conf.CertConfig

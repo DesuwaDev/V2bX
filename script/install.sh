@@ -100,7 +100,7 @@ megabytes() {
 
 # one line, redrawn: [█████░░░░░]  45%  13.6/30.3 MB, as wide as the terminal allows
 progress() {
-    local got=$1 total=$2 cols width filled pct bar="" i
+    local got=$1 total=$2 cols width filled pct bar="" i bar_done="=" bar_todo="-"
     if [[ -z $total || $total -le 0 ]]; then
         printf '\r  %s MB' "$(megabytes "$got")" >&2
         return
@@ -231,11 +231,16 @@ install_V2bX() {
     unzip -p "$tmp/V2bX.zip" deploy.sh >"$tmp/deploy.sh" || fail "无法提取部署脚本"
     [[ -s $tmp/deploy.sh ]] || fail "该版本缺少 Desuwa 安装文件，请使用对应版本的安装脚本"
     sh "$tmp/deploy.sh" --zip "$tmp/V2bX.zip" || fail "安装失败，请检查上方错误"
-    if [[ -t 0 && -z $current ]]; then
+    if [[ -t 0 ]] && { [[ -z $current ]] || "$DIR/V2bX" is-example -c "$CONF/config.json" >/dev/null 2>&1; }; then
         read -rp "现在配置 XBoard 节点？[y/N] " answer
         if [[ $answer == [Yy] ]]; then
             "$DIR/V2bX" configure --check-panel -c "$CONF/config.json" || return 1
-            if [[ -d /run/systemd/system || -f /run/openrc/softlevel ]]; then "$DIR/V2bX" start; fi
+            if [[ -d /run/systemd/system || -f /run/openrc/softlevel ]]; then
+                "$DIR/V2bX" start || return 1
+                echo "节点已启动。输入 V2bX 管理节点、证书和网络。"
+            else
+                echo "配置已完成，请在容器中运行 V2bX server -c $CONF/config.json"
+            fi
         fi
     fi
 }

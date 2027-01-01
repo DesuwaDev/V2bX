@@ -99,7 +99,11 @@ else
     chmod 755 "$candidate"
 fi
 "$candidate" version | grep -q 'Desuwa Core' || die 'bad V2bX binary'
-if [ -f "$conf/config.json" ]; then
+if [ -L "$conf/config.json" ]; then die "拒绝写入符号链接配置，请检查 $conf/config.json"; fi
+pristine=0
+if [ -f "$conf/config.json" ] && ! running && "$candidate" is-example -c "$conf/config.json" >/dev/null 2>&1; then
+    pristine=1
+elif [ -f "$conf/config.json" ]; then
     # Match the environment used by the service without sourcing arbitrary shell code.
     if [ "$mode" = openrc ]; then envfile=/etc/conf.d/V2bX; else envfile=/etc/default/V2bX; fi
     if [ -f "$envfile" ] && [ -z "${V2BX_TOKEN:-}" ]; then
@@ -148,7 +152,11 @@ if [ "$mode" != foreground ]; then
 fi
 trap - HUP INT TERM
 # Geo data is a separate optional download. Preserve any existing datasets.
-if [ -f "$pkg/config.json" ] && [ ! -e "$conf/config.json" ]; then cp "$pkg/config.json" "$conf/config.json"; fi
+if [ -f "$pkg/config.json" ] && [ ! -e "$conf/config.json" ]; then
+    cp "$pkg/config.json" "$conf/config.json"
+    chmod 600 "$conf/config.json"
+    if "$dir/V2bX" is-example -c "$conf/config.json" >/dev/null 2>&1; then pristine=1; fi
+fi
 mkdir -p /usr/bin
 if command -v bash >/dev/null && test -f "$pkg/V2bX.sh"; then
     cp "$pkg/V2bX.sh" "$tmp/menu"
@@ -158,6 +166,10 @@ else
     ln -sf "$dir/V2bX" /usr/bin/V2bX
 fi
 ln -sf /usr/bin/V2bX /usr/bin/v2bx
-echo "V2bX installed: $mode, previously running=$active"
-if [ "$mode" = foreground ]; then echo "No running init. Run: $dir/V2bX server -c $conf/config.json"
-elif [ "$active" = 0 ]; then echo "Edit $conf/config.json then run V2bX start"; fi
+echo "V2bX 安装完成（$mode）"
+if [ "$pristine" = 1 ]; then
+    echo "已保留默认示例。可运行 V2bX configure --check-panel 配置节点。"
+    exit 0
+fi
+if [ "$mode" = foreground ]; then echo "当前环境没有服务管理器，请运行 $dir/V2bX server -c $conf/config.json"
+elif [ "$active" = 0 ]; then echo "服务尚未启动，核对配置后运行 V2bX start"; fi

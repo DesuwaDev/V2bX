@@ -56,18 +56,7 @@ func integrated(ctx context.Context, path, controlDir string, check, online, wat
 	}
 	debug.SetMemoryLimit(service.MemoryBudget(plan.File.MemoryMB, old))
 	if check {
-		// A validation request must never initiate upgrades or issue certificates.
-		for i := range plan.File.Nodes {
-			if p := plan.File.Nodes[i].Panel; p != nil && p.Link != nil {
-				p.Link.Upgrade = false
-				p.Link.Events = panel.Notifications{}
-			}
-		}
-		if err = service.Check(ctx, plan.File, online); err != nil {
-			return err
-		}
-		fmt.Printf("configuration OK, core=desuwa nodes=%d panel=%t\n", len(plan.File.Nodes), online)
-		return nil
+		return checkPlan(ctx, plan, online)
 	}
 	if plan.Log.Output != "" {
 		out, e := os.OpenFile(plan.Log.Output, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
@@ -171,4 +160,34 @@ func integrated(ctx context.Context, path, controlDir string, check, online, wat
 		}
 		update(ctx)
 	}
+}
+
+func checkPlan(ctx context.Context, plan *desuwa.Plan, online bool) error {
+	// A validation request must never initiate upgrades or issue certificates.
+	for i := range plan.File.Nodes {
+		if p := plan.File.Nodes[i].Panel; p != nil && p.Link != nil {
+			p.Link.Report = new(service.PolicyReport)
+			p.Link.Upgrade = false
+			p.Link.Events = panel.Notifications{}
+		}
+	}
+	if err := service.Check(ctx, plan.File, online); err != nil {
+		return err
+	}
+	for i, n := range plan.File.Nodes {
+		if n.Panel == nil || n.Panel.Link == nil {
+			continue
+		}
+		r := n.Panel.Link.Report
+		if r == nil || r.DNSSource == "" {
+			continue
+		}
+		family := r.DomainStrategy
+		if family == "" {
+			family = "auto"
+		}
+		fmt.Printf("node[%d] dns=%s strategy=%s block_groups(local=%d panel=%d)\n", i, r.DNSSource, family, r.LocalBlocks, r.PanelBlocks)
+	}
+	fmt.Printf("configuration OK, core=desuwa nodes=%d panel=%t\n", len(plan.File.Nodes), online)
+	return nil
 }

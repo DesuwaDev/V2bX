@@ -16,219 +16,371 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
+	"github.com/InazumaV/V2bX/core/desuwa"
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 )
 
-func init() {
-	var path string
-	var preflight bool
-	cmd := &cobra.Command{Use: "configure", Short: "生成单内核 XBoard 节点配置", Args: cobra.NoArgs}
-	cmd.Flags().StringVarP(&path, "config", "c", "/etc/V2bX/config.json", "配置文件路径")
-	cmd.Flags().BoolVar(&preflight, "check-panel", false, "替换前先核对面板和证书")
-	cmd.Run = func(*cobra.Command, []string) {
-		if e := wizard(path, preflight); e != nil {
-			fmt.Fprintln(os.Stderr, e)
-			os.Exit(1)
-		}
-	}
-	command.AddCommand(cmd)
+type wizardUI struct {
+	in        *bufio.Reader
+	out       io.Writer
+	tty       bool
+	err       error
+	acme      bool
+	needsCert bool
+	selected  map[string]bool
 }
 
-func wizard(path string, preflight bool) error {
-	in := bufio.NewReader(os.Stdin)
-	read := func(prompt string, secret bool) (string, error) {
-		fmt.Fprint(os.Stderr, prompt, " ")
-		if secret {
-			fd := int(os.Stdin.Fd())
-			if saved, e := unix.IoctlGetTermios(fd, unix.TCGETS); e == nil {
-				hidden := *saved
-				hidden.Lflag &^= unix.ECHO
-				if err := unix.IoctlSetTermios(fd, unix.TCSETS, &hidden); err != nil {
-					return "", err
-				}
-				defer unix.IoctlSetTermios(fd, unix.TCSETS, saved)
-				defer fmt.Fprintln(os.Stderr)
+func init() {
+	var path, mode string
+	var preflight bool
+	c := &cobra.Command{Use: "configure", Short: "交互管理 XBoard 节点", Args: cobra.NoArgs}
+	c.Flags().StringVarP(&path, "config", "c", configPath, "配置文件路径")
+	c.Flags().StringVar(&mode, "mode", "new", "new / add / cert / network / remove")
+	c.Flags().BoolVar(&preflight, "check-panel", false, "保存前核对面板和证书")
+	c.RunE = func(*cobra.Command, []string) error {
+		_, err := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TCGETS)
+		w := wizardUI{in: bufio.NewReader(os.Stdin), out: os.Stderr, tty: err == nil}
+		return w.run(path, mode, preflight)
+	}
+	command.AddCommand(c)
+}
+
+var cancelled = errors.New("已取消，配置未变更")
+
+func (w *wizardUI) print(format string, args ...any) {
+	if w.err == nil {
+		fmt.Fprintf(w.out, format+"\n", args...)
+	}
+}
+func (w *wizardUI) read(prompt string, secret bool) string {
+	if w.err != nil {
+		return ""
+	}
+	if secret {
+		if !w.tty {
+			w.err = errors.New("请在交互终端输入密钥，或使用环境变量")
+			return ""
+		}
+		fd := int(os.Stdin.Fd())
+		orig, e := unix.IoctlGetTermios(fd, unix.TCGETS)
+		if e != nil {
+			w.err = e
+			return ""
+		}
+		hidden := *orig
+		hidden.Lflag &^= unix.ECHO
+		if e = unix.IoctlSetTermios(fd, unix.TCSETS, &hidden); e != nil {
+			w.err = e
+			return ""
+		}
+		defer unix.IoctlSetTermios(fd, unix.TCSETS, orig)
+		defer fmt.Fprintln(w.out)
+	}
+	fmt.Fprint(w.out, prompt, "  ")
+	s, e := w.in.ReadString('\n')
+	s = strings.TrimSpace(s)
+	if e != nil || s == "0" {
+		w.err = cancelled
+		return ""
+	}
+	return s
+}
+func (w *wizardUI) ask(prompt, def string, valid func(string) bool) string {
+	for w.err == nil {
+		v := w.read(prompt, false)
+		if v == "" {
+			v = def
+		}
+		if valid(v) {
+			return v
+		}
+		w.print("输入无效，请重新填写。输入 0 取消。")
+	}
+	return ""
+}
+func (w *wizardUI) pick(prompt, def string, options ...string) string {
+	return w.ask(prompt, def, func(s string) bool {
+		for _, o := range options {
+			if o == s {
+				return true
 			}
 		}
-		value, e := in.ReadString('\n')
-		if e != nil || strings.TrimSpace(value) == "0" {
-			return "", errors.New("已取消，配置未变更")
-		}
-		return strings.TrimSpace(value), nil
-	}
-	fmt.Fprintln(os.Stderr, "V2bX · Desuwa Core    输入 0 可取消")
-	host, e := read("XBoard 地址，例如 https://panel.example.com", false)
-	if e != nil {
-		return e
-	}
-	u, e := url.Parse(host)
-	if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback()) {
-		return errors.New("请使用 HTTPS 地址，回环地址也可使用 HTTP")
-	}
-	key := ""
-	if b, e := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TCGETS); e == nil && b != nil {
-		key, e = read("面板密钥（隐藏输入，留空使用环境变量 V2BX_TOKEN）", true)
-		if e != nil {
-			return e
-		}
+		return false
+	})
+}
+func (w *wizardUI) yes(prompt string, def bool) bool {
+	fallback := "n"
+	if def {
+		fallback = "y"
+		prompt += " [Y/n]"
 	} else {
-		fmt.Fprintln(os.Stderr, "非交互输入使用环境变量 V2BX_TOKEN")
+		prompt += " [y/N]"
 	}
-	addr, e := read("监听 IP（回车使用 0.0.0.0）", false)
-	if e != nil {
-		return e
+	return strings.EqualFold(w.pick(prompt, fallback, "Y", "y", "n", "N"), "y")
+}
+func positive(s string) bool { n, e := strconv.Atoi(s); return e == nil && n > 0 }
+func validIP(s string) bool  { a, e := netip.ParseAddr(s); return e == nil && a.Zone() == "" }
+func validPanel(host string) bool {
+	u, e := url.Parse(host)
+	return e == nil && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && (u.Scheme == "https" || u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())
+}
+func (w *wizardUI) network(item entry) {
+	w.print("  1 自动      2 仅解析 IPv4   3 仅解析 IPv6")
+	w.print("  4 优先 IPv4  5 优先 IPv6    6 仅 IPv4 出站  7 仅 IPv6 出站")
+	choice := w.pick("目标地址策略 [1]", "1", "1", "2", "3", "4", "5", "6", "7")
+	if w.err != nil {
+		return
 	}
-	if addr == "" {
-		addr = "0.0.0.0"
+	family := map[string]string{"1": "as_is", "2": "ipv4_only", "3": "ipv6_only", "4": "prefer_ipv4", "5": "prefer_ipv6", "6": "ipv4_only", "7": "ipv6_only"}
+	item["DomainStrategy"] = family[choice]
+	if choice == "6" || choice == "7" {
+		item["OutboundFamily"] = map[string]string{"6": "ipv4", "7": "ipv6"}[choice]
+	} else {
+		delete(item, "OutboundFamily")
 	}
-	if ip, e := netip.ParseAddr(addr); e != nil || ip.Zone() != "" {
-		return errors.New("无效的监听地址")
+	delete(item, "TCPFastOpen")
+	item["EnableTFO"] = w.yes("启用入站 TCP Fast Open？", false)
+	item["Audit"] = w.yes("允许面板启用审计？开启后可记录来源与访问目标。", true)
+	item["Routing"] = w.yes("同步面板路由？", true)
+	item["Chains"] = w.yes("同步面板链路？", true)
+	if item["Chains"] == true {
+		item["ChainUDP"] = w.yes("允许链路 UDP？需下一跳支持。", false)
+	} else {
+		item["ChainUDP"] = false
 	}
-	type entry = map[string]any
+}
+func (w *wizardUI) add(nodes []any, dir string) []any {
 	types := []string{"", "shadowsocks", "vless", "vmess", "hysteria", "hysteria2", "trojan", "tuic", "anytls", "naive", "http", "socks"}
-	seen := map[int]bool{}
-	var nodes []entry
-	for {
-		fmt.Fprintln(os.Stderr, "1 Shadowsocks   2 VLESS     3 VMess     4 Hysteria\n5 Hysteria2     6 Trojan    7 TUIC      8 AnyTLS\n9 Naive        10 HTTP     11 SOCKS")
-		raw, e := read("选择协议", false)
-		if e != nil {
-			return e
+	seen := map[string]bool{}
+	for _, raw := range nodes {
+		if n, ok := raw.(entry); ok {
+			seen[fmt.Sprint(n["ApiHost"], "/", n["NodeID"])] = true
 		}
-		idx, _ := strconv.Atoi(raw)
-		if idx <= 0 || idx >= len(types) {
-			return errors.New("无效的协议编号")
+	}
+	var host, key, addr string
+	for w.err == nil {
+		if host == "" {
+			w.print("\n  01   连接 XBoard")
+			host = strings.TrimRight(w.ask("面板地址（https://panel.example.com）", "", validPanel), "/")
+			if w.tty {
+				key = w.read("面板密钥（隐藏输入，留空使用 V2BX_TOKEN）", true)
+			} else {
+				w.print("非交互模式使用 V2BX_TOKEN")
+			}
+			addr = w.ask("监听 IP [0.0.0.0]，双栈可填 ::", "0.0.0.0", validIP)
 		}
-		raw, e = read("XBoard 节点 ID", false)
-		if e != nil {
-			return e
+		w.print("\n  02   节点 %d", len(nodes)+1)
+		w.print("  1 Shadowsocks   2 VLESS     3 VMess     4 Hysteria\n  5 Hysteria2     6 Trojan    7 TUIC      8 AnyTLS\n  9 Naive        10 HTTP     11 SOCKS")
+		idx, _ := strconv.Atoi(w.ask("选择协议", "", func(s string) bool { i, e := strconv.Atoi(s); return e == nil && i > 0 && i < len(types) }))
+		id, _ := strconv.Atoi(w.ask("XBoard 节点 ID（同面板不可重复）", "", func(s string) bool { return positive(s) && !seen[host+"/"+s] }))
+		if w.err != nil {
+			break
 		}
-		id, e := strconv.Atoi(raw)
-		if e != nil || id <= 0 || seen[id] {
-			return errors.New("节点 ID 无效或重复")
-		}
-		seen[id] = true
+		seen[fmt.Sprint(host, "/", id)] = true
 		item := entry{"ApiHost": host, "NodeID": id, "NodeType": types[idx], "ListenIP": addr}
 		if key != "" {
 			item["ApiKey"] = key
 		} else {
 			item["ApiKeyEnv"] = "V2BX_TOKEN"
 		}
-		raw, e = read("监听端口（回车跟随面板）", false)
-		if e != nil {
-			return e
-		}
-		if raw != "" {
-			port, e := strconv.ParseUint(raw, 10, 16)
-			if e != nil || port == 0 {
-				return errors.New("端口应在 1 到 65535 之间")
-			}
-			item["ListenPort"] = int(port)
+		port := w.ask("监听端口 [跟随面板]", "", func(s string) bool { v, e := strconv.ParseUint(s, 10, 16); return s == "" || e == nil && v > 0 })
+		if port != "" {
+			item["ListenPort"], _ = strconv.Atoi(port)
 		}
 		tls := idx != 1
 		if idx == 2 || idx == 3 || idx == 6 || idx == 10 || idx == 11 {
-			prompt := "回车使用 TLS 证书"
+			prompt := "传输安全 [回车 TLS]"
+			choices := []string{""}
 			if idx == 2 || idx == 6 {
-				prompt += "，1 使用 REALITY"
+				prompt += "   1 REALITY"
+				choices = append(choices, "1")
 			}
 			if idx != 6 {
-				prompt += "，2 不启用 TLS（仅用于受保护的连接）"
+				prompt += "   2 明文（仅限受保护网络）"
+				choices = append(choices, "2")
 			}
-			raw, e = read(prompt, false)
-			if e != nil {
-				return e
-			}
-			switch {
-			case raw == "":
-			case raw == "1" && (idx == 2 || idx == 6):
+			switch w.pick(prompt, "", choices...) {
+			case "1":
 				tls = false
 				item["RequireReality"] = true
-			case raw == "2" && idx != 6:
+			case "2":
 				tls = false
 				item["AllowPlain"] = true
-			default:
-				return errors.New("无效的安全选项")
 			}
 		}
 		if tls {
-			item["CertConfig"] = entry{"CertMode": "file", "CertFile": "/etc/V2bX/fullchain.cer", "KeyFile": "/etc/V2bX/cert.key"}
-			fmt.Fprintln(os.Stderr, "请准备 /etc/V2bX/fullchain.cer 和 /etc/V2bX/cert.key")
+			item["CertConfig"] = w.certificate(dir)
+		}
+		if w.tty && w.yes("自定义地址策略、TFO、审计、路由和链路？", false) {
+			w.network(item)
 		}
 		nodes = append(nodes, item)
-		more, e := read("回车完成，1 继续添加", false)
-		if e != nil {
-			return e
-		}
+		more := w.pick("回车完成   1 同面板继续   2 添加其他面板", "", "", "1", "2")
 		if more == "" {
 			break
 		}
-		if more != "1" {
-			return errors.New("已取消，配置未变更")
+		if more == "2" {
+			host, key, addr = "", "", ""
 		}
 	}
-	fmt.Fprintln(os.Stderr, "面板开启审计时可记录来源和访问目标。配置里设置 Audit 为 false 可在节点关闭。")
-	out, e := json.MarshalIndent(entry{"Cores": []entry{{"Type": "desuwa"}}, "Nodes": nodes}, "", "  ")
-	if e != nil {
-		return e
+	return nodes
+}
+
+func (w *wizardUI) run(path, mode string, preflight bool) error {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return err
 	}
-	if info, e := os.Lstat(path); e == nil {
-		if !info.Mode().IsRegular() {
-			return errors.New("目标必须是普通文件")
+	snap, err := snapshot(path)
+	if err != nil {
+		return err
+	}
+	w.print("\n  V2bX    /    XBoard 节点管理\n  输入 0 取消，未保存前不修改配置。")
+	root := entry{"Cores": []entry{{"Type": "desuwa"}}}
+	var nodes []any
+	if mode != "new" {
+		if !snap.userConfig() {
+			return errors.New("还没有节点，请先生成配置")
 		}
-		a, err := read("已有配置，输入 yes 先备份再替换", false)
+		root, nodes, err = snap.document()
 		if err != nil {
 			return err
 		}
-		if a != "yes" {
-			return errors.New("已取消，配置未变更")
-		}
-		src, err := os.Open(path)
-		if err != nil {
+	}
+	switch mode {
+	case "new", "add":
+		nodes = w.add(nodes, filepath.Dir(path))
+	case "cert", "network", "remove":
+		if err = inspect(path); err != nil {
 			return err
 		}
-		defer src.Close()
-		backup := path + ".bak." + time.Now().Format("20060102-150405.000000000")
-		f, err := os.OpenFile(backup, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
-			return err
+		idx, _ := strconv.Atoi(w.ask("输入上面方括号中的序号", "", func(v string) bool { i, e := strconv.Atoi(v); return e == nil && i > 0 && i <= len(nodes) }))
+		if w.err != nil {
+			return w.err
 		}
-		_, err = io.Copy(f, src)
-		end := f.Close()
-		if err != nil {
-			return err
+		if mode == "remove" {
+			if len(nodes) == 1 {
+				return errors.New("不能删除最后一个节点，请选择重新配置")
+			}
+			nodes = append(nodes[:idx-1], nodes[idx:]...)
+		} else {
+			n, ok := nodes[idx-1].(entry)
+			if !ok || n["Include"] != nil || n["protocol"] != nil {
+				return errors.New("请直接编辑 Include 或原生节点配置文件")
+			}
+			if mode == "cert" {
+				if n["RequireReality"] == true || n["AllowPlain"] == true {
+					return errors.New("请先确认该节点使用 TLS")
+				}
+				n["CertConfig"] = w.certificate(filepath.Dir(path))
+			} else {
+				w.network(n)
+			}
+			if w.err == nil {
+				if err = checkNested(n, mode); err != nil {
+					return err
+				}
+			}
 		}
-		if end != nil {
-			return end
-		}
-		fmt.Fprintln(os.Stderr, "旧配置已备份到", backup)
-	} else if !os.IsNotExist(e) {
-		return e
+	default:
+		return errors.New("未知配置操作")
 	}
-	temp, e := os.CreateTemp(filepath.Dir(path), ".V2bX-config-*")
-	if e != nil {
-		return e
+	if w.err != nil {
+		return w.err
 	}
-	defer os.Remove(temp.Name())
-	defer temp.Close()
-	if _, e = temp.Write(append(out, '\n')); e != nil {
-		return e
+	root["Nodes"] = nodes
+	out, err := json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		return err
 	}
-	if e = temp.Sync(); e != nil {
-		return e
-	}
-	if e = temp.Close(); e != nil {
-		return e
-	}
-	if preflight {
-		if e = integrated(context.Background(), temp.Name(), "", true, true, false, 0); e != nil {
-			return fmt.Errorf("配置预检失败，原文件未替换: %w", e)
+	w.print("\n  保存前确认  ·  共 %d 个节点", len(nodes))
+	for i, raw := range nodes {
+		n, _ := raw.(entry)
+		if n["NodeID"] != nil {
+			w.print("  [%d] %v  ID %v  监听 %v", i+1, n["NodeType"], n["NodeID"], n["ListenIP"])
 		}
 	}
-	if e = os.Rename(temp.Name(), path); e != nil {
-		return e
+	w.print("  面板启用审计时可记录来源与访问目标，可在网络设置中关闭。")
+	if snap.userConfig() {
+		if w.read("已有配置，将保留原文件备份。输入 yes 确认保存", false) != "yes" {
+			return cancelled
+		}
 	}
-	fmt.Println("已生成", path, "，共", len(nodes), "个节点。启动前可用 V2bX check --panel -c", path, "检查。")
+	if err = snap.save(path, append(out, '\n'), func(tmp string) error { return w.validate(tmp, preflight) }); err != nil {
+		return err
+	}
+	w.print("配置已保存至 %s", path)
+	if !preflight {
+		w.print("启动前请运行 V2bX check --panel -c %s", path)
+	}
 	return nil
+}
+func checkNested(n entry, mode string) error {
+	for _, name := range []string{"Options", "SingOptions", "XrayOptions", "ApiConfig"} {
+		inner, ok := n[name].(entry)
+		if !ok {
+			continue
+		}
+		fields := []string{"DomainStrategy", "DNSType", "EnableTFO", "TCPFastOpen", "Audit", "Chains", "Routing", "ChainUDP", "OutboundFamily"}
+		if mode == "cert" {
+			fields = []string{"CertConfig", "RequireReality", "AllowPlain"}
+		}
+		for _, f := range fields {
+			if _, ok = inner[f]; ok {
+				return fmt.Errorf("配置使用嵌套的 %s，请在编辑器内修改，避免覆盖", f)
+			}
+		}
+		if err := checkNested(inner, mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *wizardUI) validate(path string, online bool) error {
+	p, err := desuwa.Load(path)
+	if err != nil {
+		return err
+	}
+	if !online && !w.needsCert {
+		return nil
+	}
+	ctx := context.Background()
+	if w.needsCert {
+		clean, err := p.PreviewCertificates(ctx)
+		defer clean()
+		if err != nil {
+			return err
+		}
+	}
+	if err = checkPlan(ctx, p, online); err != nil {
+		return fmt.Errorf("预检失败，%w", err)
+	}
+	if !w.needsCert {
+		return nil
+	}
+	if w.acme {
+		if !w.yes("同意证书机构服务条款并立即申请证书？", false) {
+			return cancelled
+		}
+		if desuwa.LegoPath() == "" {
+			if !w.yes("未安装 lego，下载并校验官方版本供签发和续期使用？", true) {
+				return cancelled
+			}
+			if err = installLego(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	p, err = desuwa.Load(path)
+	if err != nil {
+		return err
+	}
+	w.print("正在准备证书，完成后将校验实际证书和私钥。")
+	if err = p.Provision(ctx, w.selected); err != nil {
+		return err
+	}
+	return checkPlan(ctx, p, false)
 }

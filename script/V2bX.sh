@@ -1,1041 +1,206 @@
 #!/bin/bash
-# The V2bX menu command (/usr/bin/V2bX), installed by script/install.sh; its install and update
-# come from DesuwaDev/V2bX. Adapted from https://github.com/wyx2685/V2bX-script (MPL-2.0).
-
-red='\033[0;31m'
-green='\033[0;32m'
-yellow='\033[0;33m'
-plain='\033[0m'
-
-# check root
-[[ $EUID -ne 0 ]] && echo -e "${red}错误: ${plain} 必须使用root用户运行此脚本！\n" && exit 1
-
-# check os
+# V2bX management for systemd, OpenRC and foreground containers.
+# Adapted from wyx2685/V2bX-script (MPL-2.0).
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-if [[ -f /etc/alpine-release ]]; then
-    release=alpine
-elif [[ -f /etc/debian_version ]]; then
-    release=debian
-elif [[ -f /etc/redhat-release ]]; then
-    release="centos"
-elif cat /etc/issue | grep -Eqi "alpine"; then
-    release="alpine"
-elif cat /etc/issue | grep -Eqi "debian"; then
-    release="debian"
-elif cat /etc/issue | grep -Eqi "ubuntu"; then
-    release="ubuntu"
-elif cat /etc/issue | grep -Eqi "centos|red hat|redhat|rocky|alma|oracle linux"; then
-    release="centos"
-elif cat /proc/version | grep -Eqi "debian"; then
-    release="debian"
-elif cat /proc/version | grep -Eqi "ubuntu"; then
-    release="ubuntu"
-elif cat /proc/version | grep -Eqi "centos|red hat|redhat|rocky|alma|oracle linux"; then
-    release="centos"
-elif cat /proc/version | grep -Eqi "arch"; then
-    release="arch"
-else
-    echo -e "${red}未检测到系统版本，请联系脚本作者！${plain}\n" && exit 1
+umask 077
+bin=/usr/local/V2bX/V2bX
+conf=/etc/V2bX/config.json
+repo=https://raw.githubusercontent.com/DesuwaDev/V2bX/main/script
+init=foreground
+envfile=/etc/default/V2bX
+if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null; then
+    init=systemd
+elif [[ -f /run/openrc/softlevel ]] && command -v rc-service >/dev/null; then
+    init=openrc
+    envfile=/etc/conf.d/V2bX
 fi
-
-# os version
-if [[ -f /etc/os-release ]]; then
-    os_version=$(awk -F'[= ."]' '/VERSION_ID/{print $3}' /etc/os-release)
+if [[ $EUID != 0 ]]; then echo "请使用 root 运行 V2bX。" >&2; exit 1; fi
+if [[ -z ${V2BX_TOKEN:-} && -f "$envfile" ]]; then
+    token=$(sed -n 's/^\(export \)\{0,1\}V2BX_TOKEN=\([a-zA-Z0-9_./+=-]*\)$/\2/p' "$envfile" | tail -1)
+    if [[ -n $token ]]; then export V2BX_TOKEN="$token"; fi
+    unset token
 fi
-if [[ -z "$os_version" && -f /etc/lsb-release ]]; then
-    os_version=$(awk -F'[= ."]+' '/DISTRIB_RELEASE/{print $2}' /etc/lsb-release)
-fi
-
-if [[ x"${release}" == x"centos" ]]; then
-    if [[ ${os_version} -le 6 ]]; then
-        echo -e "${red}请使用 CentOS 7 或更高版本的系统！${plain}\n" && exit 1
-    fi
-    if [[ ${os_version} -eq 7 ]]; then
-        echo -e "${red}注意： CentOS 7 无法使用hysteria1/2协议！${plain}\n"
-    fi
-elif [[ x"${release}" == x"ubuntu" ]]; then
-    if [[ ${os_version} -lt 16 ]]; then
-        echo -e "${red}请使用 Ubuntu 16 或更高版本的系统！${plain}\n" && exit 1
-    fi
-elif [[ x"${release}" == x"debian" ]]; then
-    if [[ ${os_version} -lt 8 ]]; then
-        echo -e "${red}请使用 Debian 8 或更高版本的系统！${plain}\n" && exit 1
-    fi
-fi
-
-# 检查系统是否有 IPv6 地址
-check_ipv6_support() {
-    if ip -6 addr | grep -q "inet6"; then
-        echo "1"  # 支持 IPv6
-    else
-        echo "0"  # 不支持 IPv6
+yes_no() { local a; read -r -p "$1 [y/N] " a && [[ $a == [Yy] || $a == yes ]]; }
+running() {
+    case $init in
+        systemd) systemctl is-active --quiet V2bX.service ;;
+        openrc) rc-service V2bX status >/dev/null 2>&1 ;;
+        *) return 1 ;;
+    esac
+}
+boot() {
+    case "$init/$1" in
+        systemd/*) systemctl "$1" V2bX.service ;;
+        openrc/enable) rc-update add V2bX default ;;
+        openrc/disable) rc-update del V2bX default ;;
+        openrc/is-enabled) rc-update show default | grep -qw V2bX ;;
+        *) echo "前台容器请在容器管理器内设置自启。"; return 1 ;;
+    esac
+}
+apply_config() {
+    if running; then
+        "$bin" reload || { echo "当前运行配置未切换。请查看日志，协议或身份变化可能需要重启。"; return 1; }
+    elif [[ $init == foreground ]]; then
+        echo "请在前台运行 V2bX server -c $conf"
+    elif yes_no "现在启动服务？"; then
+        "$bin" start
     fi
 }
-
-confirm() {
-    if [[ $# > 1 ]]; then
-        echo && read -rp "$1 [默认$2]: " temp
-        if [[ x"${temp}" == x"" ]]; then
-            temp=$2
-        fi
-    else
-        read -rp "$1 [y/n]: " temp
-    fi
-    if [[ x"${temp}" == x"y" || x"${temp}" == x"Y" ]]; then
-        return 0
-    else
-        return 1
-    fi
+wizard() {
+    "$bin" configure --check-panel --mode "$1" -c "$conf" && apply_config
 }
-
-confirm_restart() {
-    confirm "是否重启V2bX" "y"
-    if [[ $? == 0 ]]; then
-        restart
+backup() {
+    [[ -f $conf && ! -L $conf ]] || { echo "未找到普通配置文件。"; return 1; }
+    local dst
+    dst=$(mktemp "$conf.bak.$(date +%Y%m%d-%H%M%S).XXXXXXXX") || return 1
+    cat "$conf" >"$dst" || { rm -f "$dst"; return 1; }
+    echo "备份已保存至 $dst"
+}
+# Edit a private copy, validate it and only then replace the watched file.
+edit_config() (
+    [[ -f $conf && ! -L $conf ]] || { echo "请先生成配置。"; exit 1; }
+    local_file=$(mktemp -d /etc/V2bX/.edit.XXXXXXXX) || exit 1
+    trap 'rm -rf -- "$local_file"' EXIT
+    cp "$conf" "$local_file/original" || exit 1
+    if [[ -n ${1:-} ]]; then
+        [[ -f $1 && ! -L $1 ]] || exit 1
+        cp "$1" "$local_file/config.json" || exit 1
     else
-        show_menu
+        cp "$conf" "$local_file/config.json" || exit 1
+        "${EDITOR:-vi}" "$local_file/config.json" || exit 1
     fi
+    file=$local_file/config.json
+    [[ -f $file && ! -L $file ]] || exit 1
+    if cmp -s "$file" "$local_file/original"; then echo "配置无变化。"; exit 0; fi
+    "$bin" check --panel -c "$file" || { echo "预检失败，原配置未修改。"; exit 1; }
+    cmp -s "$conf" "$local_file/original" || { echo "原配置已改变，请重新编辑。"; exit 1; }
+    backup && chmod 600 "$file" && mv -f "$file" "$conf" && apply_config
+)
+restore_config() {
+    local list=() file i
+    for file in "$conf".bak.*; do [[ -f $file && ! -L $file ]] && list+=("$file"); done
+    if ((${#list[@]}==0)); then echo "没有备份。"; return 1; fi
+    for i in "${!list[@]}"; do printf '  %d  %s\n' "$((i+1))" "${list[i]}"; done
+    read -r -p "选择备份序号，回车取消  " i || return 1
+    [[ $i =~ ^[1-9][0-9]{0,5}$ ]] && ((i<=${#list[@]})) || return 1
+    yes_no "先校验备份，成功后替换并保留当前配置？" && edit_config "${list[i-1]}"
 }
-
-before_show_menu() {
-    echo && echo -n -e "${yellow}按回车返回主菜单: ${plain}" && read temp
-    show_menu
-}
-
 run_installer() (
-    local candidate
-    candidate=$(mktemp) || exit 1
-    trap 'rm -f "$candidate"' EXIT
-    curl -fsSL --retry 2 https://raw.githubusercontent.com/DesuwaDev/V2bX/main/script/install.sh -o "$candidate" &&
-        test -s "$candidate" && bash -n "$candidate" && bash "$candidate" "$@"
+    f=$(mktemp) || exit 1
+    trap 'rm -f "$f"' EXIT
+    curl -fsSL --retry 2 "$repo/install.sh" -o "$f" && test -s "$f" && bash -n "$f" && bash "$f" "$@"
 )
-
-install() {
-    run_installer
-}
-
-update() {
-    local version
-    if [[ $# == 0 ]]; then
-        echo && echo -n -e "输入指定版本(默认最新版): " && read -r version
-    else
-        version=$2
-    fi
-    if run_installer "$version"; then
-        echo -e "${green}更新完成，服务保持更新前的启停状态${plain}"
-        exit 0
-    fi
-    if [[ $# == 0 ]]; then before_show_menu; fi
-    return 1
-}
-
-config() {
-    echo "保存后校验并重载，校验失败会保留旧配置"
-    vi /etc/V2bX/config.json
-    /usr/local/V2bX/V2bX check --panel -c /etc/V2bX/config.json || return 1
-    if check_status; then /usr/local/V2bX/V2bX reload --reload-dir /run/V2bX || return 1; fi
-    check_status
-    case $? in
-        0)
-            echo -e "V2bX状态: ${green}已运行${plain}"
-            ;;
-        1)
-            echo -e "检测到您未启动V2bX或V2bX自动重启失败，是否查看日志？[Y/n]" && echo
-            read -e -rp "(默认: y):" yn
-            [[ -z ${yn} ]] && yn="y"
-            if [[ ${yn} == [Yy] ]]; then
-               show_log
-            fi
-            ;;
-        2)
-            echo -e "V2bX状态: ${red}未安装${plain}"
-    esac
-}
-
+update_shell() (
+    f=$(mktemp /usr/bin/.V2bX-menu.XXXXXXXX) || exit 1
+    trap 'rm -f "$f"' EXIT
+    curl -fsSL --retry 2 "$repo/V2bX.sh" -o "$f" && grep -q '^#!/bin/bash' "$f" &&
+        bash -n "$f" && chmod 755 "$f" && mv -f "$f" /usr/bin/V2bX && echo "管理菜单已更新。"
+)
 uninstall() {
-    confirm "确定要卸载 V2bX 吗?" "n"
-    if [[ $? != 0 ]]; then
-        if [[ $# == 0 ]]; then
-            show_menu
-        fi
-        return 0
-    fi
-    if [[ x"${release}" == x"alpine" ]]; then
-        rc-service V2bX stop
-        rc-update del V2bX
-        rm /etc/init.d/V2bX -f
-    else
-        systemctl stop V2bX
-        systemctl disable V2bX
-        rm /etc/systemd/system/V2bX.service -f
-        systemctl daemon-reload
-        systemctl reset-failed
-    fi
-    rm /etc/V2bX/ -rf
-    rm /usr/local/V2bX/ -rf
-
-    echo ""
-    echo -e "卸载成功，如果你想删除此脚本，则退出脚本后运行 ${green}rm /usr/bin/V2bX -f${plain} 进行删除"
-    echo ""
-
-    if [[ $# == 0 ]]; then
-        before_show_menu
-    fi
-}
-
-start() {
-    check_status
-    if [[ $? == 0 ]]; then
-        echo ""
-        echo -e "${green}V2bX已运行，无需再次启动，如需重启请选择重启${plain}"
-    else
-        if [[ x"${release}" == x"alpine" ]]; then
-            rc-service V2bX start
-        else
-            systemctl start V2bX
-        fi
-        sleep 2
-        check_status
-        if [[ $? == 0 ]]; then
-            echo -e "${green}V2bX 启动成功，请使用 V2bX log 查看运行日志${plain}"
-        else
-            echo -e "${red}V2bX可能启动失败，请稍后使用 V2bX log 查看日志信息${plain}"
-        fi
-    fi
-
-    if [[ $# == 0 ]]; then
-        before_show_menu
-    fi
-}
-
-stop() {
-    if [[ x"${release}" == x"alpine" ]]; then
-        rc-service V2bX stop
-    else
-        systemctl stop V2bX
-    fi
-    sleep 2
-    check_status
-    if [[ $? == 1 ]]; then
-        echo -e "${green}V2bX 停止成功${plain}"
-    else
-        echo -e "${red}V2bX停止失败，可能是因为停止时间超过了两秒，请稍后查看日志信息${plain}"
-    fi
-
-    if [[ $# == 0 ]]; then
-        before_show_menu
-    fi
-}
-
-restart() {
-    if [[ x"${release}" == x"alpine" ]]; then
-        rc-service V2bX restart
-    else
-        systemctl restart V2bX
-    fi
-    sleep 2
-    check_status
-    if [[ $? == 0 ]]; then
-        echo -e "${green}V2bX 重启成功，请使用 V2bX log 查看运行日志${plain}"
-    else
-        echo -e "${red}V2bX可能启动失败，请稍后使用 V2bX log 查看日志信息${plain}"
-    fi
-    if [[ $# == 0 ]]; then
-        before_show_menu
-    fi
-}
-
-status() {
-    if [[ x"${release}" == x"alpine" ]]; then
-        rc-service V2bX status
-    else
-        systemctl status V2bX --no-pager -l
-    fi
-    if [[ $# == 0 ]]; then
-        before_show_menu
-    fi
-}
-
-enable() {
-    if [[ x"${release}" == x"alpine" ]]; then
-        rc-update add V2bX
-    else
-        systemctl enable V2bX
-    fi
-    if [[ $? == 0 ]]; then
-        echo -e "${green}V2bX 设置开机自启成功${plain}"
-    else
-        echo -e "${red}V2bX 设置开机自启失败${plain}"
-    fi
-
-    if [[ $# == 0 ]]; then
-        before_show_menu
-    fi
-}
-
-disable() {
-    if [[ x"${release}" == x"alpine" ]]; then
-        rc-update del V2bX
-    else
-        systemctl disable V2bX
-    fi
-    if [[ $? == 0 ]]; then
-        echo -e "${green}V2bX 取消开机自启成功${plain}"
-    else
-        echo -e "${red}V2bX 取消开机自启失败${plain}"
-    fi
-
-    if [[ $# == 0 ]]; then
-        before_show_menu
-    fi
-}
-
-show_log() {
-    if [[ x"${release}" == x"alpine" ]]; then
-        tail -n 100 -f /var/log/V2bX.log
-    else
-        journalctl -u V2bX.service -e --no-pager -f
-    fi
-    if [[ $# == 0 ]]; then
-        before_show_menu
-    fi
-}
-
-install_bbr() {
-    bash <(curl -L -s https://github.com/ylx2016/Linux-NetSpeed/raw/master/tcpx.sh)
-}
-
-update_shell() {
-    local candidate
-    candidate=$(mktemp /usr/bin/.V2bX-menu.XXXXXXXX) || return 1
-    if curl -fsSL --retry 2 https://raw.githubusercontent.com/DesuwaDev/V2bX/main/script/V2bX.sh -o "$candidate" &&
-       grep -q '^#!/bin/bash' "$candidate" && bash -n "$candidate" &&
-       chmod 755 "$candidate" && mv -f "$candidate" /usr/bin/V2bX; then
-        echo -e "${green}升级脚本成功，请重新运行脚本${plain}"
-        exit 0
-    fi
-    rm -f "$candidate"
-    echo -e "${red}下载或检查脚本失败，原脚本已保留${plain}"
-    return 1
-}
-
-# 0: running, 1: not running, 2: not installed
-check_status() {
-    if [[ ! -f /usr/local/V2bX/V2bX ]]; then
-        return 2
-    fi
-    if [[ -f /run/openrc/softlevel ]]; then
-        rc-service V2bX status >/dev/null 2>&1
-    elif [[ -d /run/systemd/system ]]; then
-        systemctl is-active --quiet V2bX
-    else
-        return 1
-    fi
-}
-
-check_enabled() {
-    if [[ x"${release}" == x"alpine" ]]; then
-        temp=$(rc-update show | grep V2bX)
-        if [[ x"${temp}" == x"" ]]; then
-            return 1
-        else
-            return 0
-        fi
-    else
-        temp=$(systemctl is-enabled V2bX)
-        if [[ x"${temp}" == x"enabled" ]]; then
-            return 0
-        else
-            return 1;
-        fi
-    fi
-}
-
-check_uninstall() {
-    check_status
-    if [[ $? != 2 ]]; then
-        echo ""
-        echo -e "${red}V2bX已安装，请不要重复安装${plain}"
-        if [[ $# == 0 ]]; then
-            before_show_menu
-        fi
-        return 1
-    else
-        return 0
-    fi
-}
-
-check_install() {
-    check_status
-    if [[ $? == 2 ]]; then
-        echo ""
-        echo -e "${red}请先安装V2bX${plain}"
-        if [[ $# == 0 ]]; then
-            before_show_menu
-        fi
-        return 1
-    else
-        return 0
-    fi
-}
-
-show_status() {
-    check_status
-    case $? in
-        0)
-            echo -e "V2bX状态: ${green}已运行${plain}"
-            show_enable_status
-            ;;
-        1)
-            echo -e "V2bX状态: ${yellow}未运行${plain}"
-            show_enable_status
-            ;;
-        2)
-            echo -e "V2bX状态: ${red}未安装${plain}"
+    yes_no "停止并卸载程序？保留配置、备份和证书。" || return
+    if running; then "$bin" stop || return 1; fi
+    if [[ $init != foreground ]]; then boot disable || return 1; fi
+    case $init in
+        systemd) rm -f /etc/systemd/system/V2bX.service; systemctl daemon-reload ;;
+        openrc) rm -f /etc/init.d/V2bX ;;
     esac
+    rm -f "$bin" /usr/bin/V2bX /usr/bin/v2bx
+    echo "已卸载。/etc/V2bX 和证书工具已保留。"
 }
-
-show_enable_status() {
-    check_enabled
-    if [[ $? == 0 ]]; then
-        echo -e "是否开机自启: ${green}是${plain}"
+network_info() {
+    if command -v ss >/dev/null; then ss -H -lnptu | grep -i V2bX || echo "未检测到 V2bX 监听端口。"; fi
+    if [[ -r /proc/sys/net/ipv4/tcp_congestion_control ]]; then
+        printf 'TCP 拥塞控制  '; cat /proc/sys/net/ipv4/tcp_congestion_control
+        printf '可用算法      '; cat /proc/sys/net/ipv4/tcp_available_congestion_control
+    fi
+}
+bbr() {
+    network_info
+    if ! grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+        echo "当前内核未提供 BBR，在 LXC 中由宿主机管理。"; return 1
+    fi
+    yes_no "将本机 TCP 拥塞控制切换为 BBR？本次开机有效。" && sysctl -w net.ipv4.tcp_congestion_control=bbr
+}
+open_port() {
+    local port proto
+    network_info
+    read -r -p "放行单个入站端口，回车退出  " port || return 1
+    [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port<=65535 )) || return 1
+    read -r -p "协议 tcp 或 udp  " proto || return 1
+    [[ $proto == tcp || $proto == udp ]] || return 1
+    yes_no "确认放行 $port/$proto ？" || return 1
+    if command -v ufw >/dev/null && LC_ALL=C ufw status | grep -q '^Status: active'; then
+        ufw allow "$port/$proto"
+    elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null; then
+        firewall-cmd --add-port="$port/$proto" && firewall-cmd --permanent --add-port="$port/$proto"
     else
-        echo -e "是否开机自启: ${red}否${plain}"
+        echo "未检测到运行中的 ufw 或 firewalld。请核对宿主机和云防火墙。"; return 1
     fi
 }
+menu() {
+    local v state auto choice tag
+    while :; do
+        v=$("$bin" version 2>/dev/null | awk '/^V2bX /{print $2; exit}')
+        state=已停止; auto=关
+        running && state=运行中
+        boot is-enabled >/dev/null 2>&1 && auto=开
+        [[ $init == foreground ]] && { state=前台托管; auto=外部管理; }
+        printf '\n  V2bX  /  %s    ·    %s\n  服务 %s    开机自启 %s\n' "${v:-未安装}" "$init" "$state" "$auto"
+        cat <<'MENU'
 
-generate_x25519_key() {
-    echo -n "正在生成 x25519 密钥："
-    /usr/local/V2bX/V2bX x25519
-    echo ""
-    if [[ $# == 0 ]]; then
-        before_show_menu
-    fi
-}
+  节点与证书
+    1  配置新节点 / 重新生成      2  追加节点
+    3  查看节点与证书到期日       4  申请或更换证书
+    5  地址策略与面板联动         6  移除单个节点
+    7  编辑配置并校验             8  检查及续签证书
 
-show_V2bX_version() {
-    echo -n "V2bX 版本："
-    /usr/local/V2bX/V2bX version
-    echo ""
-    if [[ $# == 0 ]]; then
-        before_show_menu
-    fi
-}
+  服务与排障
+    9  启动       10  停止       11  重启       12  热重载
+   13  服务状态   14  实时日志   15  本地校验   16  面板预检
+   17  开机自启   18  取消自启   19  就绪检查   20  监听端口
 
-add_node_config() {
-    echo -e "${green}请选择节点核心类型：${plain}"
-    echo -e "${green}1. xray${plain}"
-    echo -e "${green}2. singbox${plain}"
-    echo -e "${green}3. hysteria2${plain}"
-    read -rp "请输入：" core_type
-    if [ "$core_type" == "1" ]; then
-        core="xray"
-        core_xray=true
-    elif [ "$core_type" == "2" ]; then
-        core="sing"
-        core_sing=true
-    elif [ "$core_type" == "3" ]; then
-        core="hysteria2"
-        core_hysteria2=true
-    else
-        echo "无效的选择。请选择 1 2 3。"
-        continue
-    fi
-    while true; do
-        read -rp "请输入节点Node ID：" NodeID
-        # 判断NodeID是否为正整数
-        if [[ "$NodeID" =~ ^[0-9]+$ ]]; then
-            break  # 输入正确，退出循环
-        else
-            echo "错误：请输入正确的数字作为Node ID。"
-        fi
-    done
+  维护与工具
+   21  备份配置   22  恢复备份   23  版本详情   24  X25519
+   25  更新程序   26  指定版本   27  更新菜单   28  安装 ACME
+   29  BBR 设置   30  放行端口   31  安装程序   32  卸载程序
 
-    if [ "$core_hysteria2" = true ] && [ "$core_xray" = false ] && [ "$core_sing" = false ]; then
-        NodeType="hysteria2"
-    else
-        echo -e "${yellow}请选择节点传输协议：${plain}"
-        echo -e "${green}1. Shadowsocks${plain}"
-        echo -e "${green}2. Vless${plain}"
-        echo -e "${green}3. Vmess${plain}"
-        if [ "$core_sing" == true ]; then
-            echo -e "${green}4. Hysteria${plain}"
-            echo -e "${green}5. Hysteria2${plain}"
-        fi
-        if [ "$core_hysteria2" == true ] && [ "$core_sing" = false ]; then
-            echo -e "${green}5. Hysteria2${plain}"
-        fi
-        echo -e "${green}6. Trojan${plain}"  
-        if [ "$core_sing" == true ]; then
-            echo -e "${green}7. Tuic${plain}"
-            echo -e "${green}8. AnyTLS${plain}"
-        fi
-        read -rp "请输入：" NodeType
-        case "$NodeType" in
-            1 ) NodeType="shadowsocks" ;;
-            2 ) NodeType="vless" ;;
-            3 ) NodeType="vmess" ;;
-            4 ) NodeType="hysteria" ;;
-            5 ) NodeType="hysteria2" ;;
-            6 ) NodeType="trojan" ;;
-            7 ) NodeType="tuic" ;;
-            8 ) NodeType="anytls" ;;
-            * ) NodeType="shadowsocks" ;;
+    0  退出
+MENU
+        read -r -p "选择操作  " choice || return 0
+        case $choice in
+            0|q|Q) return 0 ;;
+            1) wizard new ;; 2) wizard add ;; 3) "$bin" inspect ;; 4) wizard cert ;;
+            5) wizard network ;; 6) wizard remove ;; 7) edit_config ;;
+            8) yes_no "检查已有证书并为到期的托管证书签发或续期？" && "$bin" certificates ;;
+            9) "$bin" start ;; 10) "$bin" stop ;; 11) "$bin" restart ;; 12) "$bin" reload ;;
+            13) "$bin" status ;; 14) "$bin" log ;; 15) "$bin" check ;; 16) "$bin" check --panel ;;
+            17) boot enable ;; 18) boot disable ;; 19) "$bin" ready ;; 20) network_info ;;
+            21) backup ;; 22) restore_config ;; 23) "$bin" version ;; 24) "$bin" x25519 ;;
+            25) run_installer ;; 26) read -r -p "指定版本号  " tag && [[ -n $tag ]] && run_installer "$tag" ;;
+            27) update_shell && return 0 ;; 28) "$bin" acme-install ;; 29) bbr ;; 30) open_port ;;
+            31) run_installer ;; 32) uninstall; [[ -x $bin ]] || return 0 ;;
+            *) echo "请填写菜单中的编号。" ;;
         esac
-    fi
-    fastopen=true
-    if [ "$NodeType" == "vless" ]; then
-        read -rp "请选择是否为reality节点？(y/n)" isreality
-    elif [ "$NodeType" == "hysteria" ] || [ "$NodeType" == "hysteria2" ] || [ "$NodeType" == "tuic" ] || [ "$NodeType" == "anytls" ]; then
-        fastopen=false
-        istls="y"
-    fi
-
-    if [[ "$isreality" != "y" && "$isreality" != "Y" &&  "$istls" != "y" ]]; then
-        read -rp "请选择是否进行TLS配置？(y/n)" istls
-    fi
-
-    certmode="none"
-    certdomain="example.com"
-    if [[ "$isreality" != "y" && "$isreality" != "Y" && ( "$istls" == "y" || "$istls" == "Y" ) ]]; then
-        echo -e "${yellow}请选择证书申请模式：${plain}"
-        echo -e "${green}1. http模式自动申请，节点域名已正确解析${plain}"
-        echo -e "${green}2. dns模式自动申请，需填入正确域名服务商API参数${plain}"
-        echo -e "${green}3. self模式，自签证书或提供已有证书文件${plain}"
-        read -rp "请输入：" certmode
-        case "$certmode" in
-            1 ) certmode="http" ;;
-            2 ) certmode="dns" ;;
-            3 ) certmode="self" ;;
-        esac
-        read -rp "请输入节点证书域名(example.com)：" certdomain
-        if [ "$certmode" != "http" ]; then
-            echo -e "${red}请手动修改配置文件后重启V2bX！${plain}"
-        fi
-    fi
-    ipv6_support=$(check_ipv6_support)
-    listen_ip="0.0.0.0"
-    if [ "$ipv6_support" -eq 1 ]; then
-        listen_ip="::"
-    fi
-    node_config=""
-    if [ "$core_type" == "1" ]; then 
-    node_config=$(cat <<EOF
-{
-            "Core": "$core",
-            "ApiHost": "$ApiHost",
-            "ApiKey": "$ApiKey",
-            "NodeID": $NodeID,
-            "NodeType": "$NodeType",
-            "Timeout": 30,
-            "ListenIP": "0.0.0.0",
-            "SendIP": "0.0.0.0",
-            "DeviceOnlineMinTraffic": 200,
-            "MinReportTraffic": 0,
-            "EnableProxyProtocol": false,
-            "EnableUot": true,
-            "EnableTFO": true,
-            "DNSType": "UseIPv4",
-            "CertConfig": {
-                "CertMode": "$certmode",
-                "RejectUnknownSni": false,
-                "CertDomain": "$certdomain",
-                "CertFile": "/etc/V2bX/fullchain.cer",
-                "KeyFile": "/etc/V2bX/cert.key",
-                "Email": "v2bx@github.com",
-                "Provider": "cloudflare",
-                "DNSEnv": {
-                    "EnvName": "env1"
-                }
-            }
-        },
-EOF
-)
-    elif [ "$core_type" == "2" ]; then
-    node_config=$(cat <<EOF
-{
-            "Core": "$core",
-            "ApiHost": "$ApiHost",
-            "ApiKey": "$ApiKey",
-            "NodeID": $NodeID,
-            "NodeType": "$NodeType",
-            "Timeout": 30,
-            "ListenIP": "$listen_ip",
-            "SendIP": "0.0.0.0",
-            "DeviceOnlineMinTraffic": 200,
-            "MinReportTraffic": 0,
-            "TCPFastOpen": $fastopen,
-            "SniffEnabled": true,
-            "CertConfig": {
-                "CertMode": "$certmode",
-                "RejectUnknownSni": false,
-                "CertDomain": "$certdomain",
-                "CertFile": "/etc/V2bX/fullchain.cer",
-                "KeyFile": "/etc/V2bX/cert.key",
-                "Email": "v2bx@github.com",
-                "Provider": "cloudflare",
-                "DNSEnv": {
-                    "EnvName": "env1"
-                }
-            }
-        },
-EOF
-)
-    elif [ "$core_type" == "3" ]; then
-    node_config=$(cat <<EOF
-{
-            "Core": "$core",
-            "ApiHost": "$ApiHost",
-            "ApiKey": "$ApiKey",
-            "NodeID": $NodeID,
-            "NodeType": "$NodeType",
-            "Hysteria2ConfigPath": "/etc/V2bX/hy2config.yaml",
-            "Timeout": 30,
-            "ListenIP": "",
-            "SendIP": "0.0.0.0",
-            "DeviceOnlineMinTraffic": 200,
-            "MinReportTraffic": 0,
-            "CertConfig": {
-                "CertMode": "$certmode",
-                "RejectUnknownSni": false,
-                "CertDomain": "$certdomain",
-                "CertFile": "/etc/V2bX/fullchain.cer",
-                "KeyFile": "/etc/V2bX/cert.key",
-                "Email": "v2bx@github.com",
-                "Provider": "cloudflare",
-                "DNSEnv": {
-                    "EnvName": "env1"
-                }
-            }
-        },
-EOF
-)
-    fi
-    nodes_config+=("$node_config")
-}
-
-generate_config_file() {
-    if /usr/local/V2bX/V2bX version 2>/dev/null | grep -q 'Desuwa Core'; then
-        /usr/local/V2bX/V2bX configure --check-panel -c /etc/V2bX/config.json || return 1
-        if check_status; then v2bx reload; else v2bx start; fi
-        return
-    fi
-    echo -e "${yellow}V2bX 配置文件生成向导${plain}"
-    echo -e "${red}请阅读以下注意事项：${plain}"
-    echo -e "${red}1. 目前该功能正处测试阶段${plain}"
-    echo -e "${red}2. 生成的配置文件会保存到 /etc/V2bX/config.json${plain}"
-    echo -e "${red}3. 原来的配置文件会保存到 /etc/V2bX/config.json.bak${plain}"
-    echo -e "${red}4. 目前仅部分支持TLS${plain}"
-    echo -e "${red}5. 使用此功能生成的配置文件会自带审计，确定继续？(y/n)${plain}"
-    read -rp "请输入：" continue_prompt
-    if [[ "$continue_prompt" =~ ^[Nn][Oo]? ]]; then
-        exit 0
-    fi
-    
-    nodes_config=()
-    first_node=true
-    core_xray=false
-    core_sing=false
-    fixed_api_info=false
-    check_api=false
-    
-    while true; do
-        if [ "$first_node" = true ]; then
-            read -rp "请输入机场网址(https://example.com)：" ApiHost
-            read -rp "请输入面板对接API Key：" ApiKey
-            read -rp "是否设置固定的机场网址和API Key？(y/n)" fixed_api
-            if [ "$fixed_api" = "y" ] || [ "$fixed_api" = "Y" ]; then
-                fixed_api_info=true
-                echo -e "${red}成功固定地址${plain}"
-            fi
-            first_node=false
-            add_node_config
-        else
-            read -rp "是否继续添加节点配置？(回车继续，输入n或no退出)" continue_adding_node
-            if [[ "$continue_adding_node" =~ ^[Nn][Oo]? ]]; then
-                break
-            elif [ "$fixed_api_info" = false ]; then
-                read -rp "请输入机场网址：" ApiHost
-                read -rp "请输入面板对接API Key：" ApiKey
-            fi
-            add_node_config
-        fi
+        read -r -p "回车返回菜单  " _ || return 0
     done
-
-    # 初始化核心配置数组
-    cores_config="["
-
-    # 检查并添加xray核心配置
-    if [ "$core_xray" = true ]; then
-        cores_config+="
-    {
-        \"Type\": \"xray\",
-        \"Log\": {
-            \"Level\": \"error\",
-            \"ErrorPath\": \"/etc/V2bX/error.log\"
-        },
-        \"OutboundConfigPath\": \"/etc/V2bX/custom_outbound.json\",
-        \"RouteConfigPath\": \"/etc/V2bX/route.json\"
-    },"
-    fi
-
-    # 检查并添加sing核心配置
-    if [ "$core_sing" = true ]; then
-        cores_config+="
-    {
-        \"Type\": \"sing\",
-        \"Log\": {
-            \"Level\": \"error\",
-            \"Timestamp\": true
-        },
-        \"NTP\": {
-            \"Enable\": false,
-            \"Server\": \"time.apple.com\",
-            \"ServerPort\": 0
-        },
-        \"OriginalPath\": \"/etc/V2bX/sing_origin.json\"
-    },"
-    fi
-
-    # 检查并添加hysteria2核心配置
-    if [ "$core_hysteria2" = true ]; then
-        cores_config+="
-    {
-        \"Type\": \"hysteria2\",
-        \"Log\": {
-            \"Level\": \"error\"
-        }
-    },"
-    fi
-
-    # 移除最后一个逗号并关闭数组
-    cores_config+="]"
-    cores_config=$(echo "$cores_config" | sed 's/},]$/}]/')
-
-    # 切换到配置文件目录
-    cd /etc/V2bX
-    
-    # 备份旧的配置文件
-    mv config.json config.json.bak
-    nodes_config_str="${nodes_config[*]}"
-    formatted_nodes_config="${nodes_config_str%,}"
-
-    # 创建 config.json 文件
-    cat <<EOF > /etc/V2bX/config.json
-{
-    "Log": {
-        "Level": "error",
-        "Output": ""
-    },
-    "Cores": $cores_config,
-    "Nodes": [$formatted_nodes_config]
 }
-EOF
-    
-    # 创建 custom_outbound.json 文件
-    cat <<EOF > /etc/V2bX/custom_outbound.json
-    [
-        {
-            "tag": "IPv4_out",
-            "protocol": "freedom",
-            "settings": {
-                "domainStrategy": "UseIPv4v6"
-            }
-        },
-        {
-            "tag": "IPv6_out",
-            "protocol": "freedom",
-            "settings": {
-                "domainStrategy": "UseIPv6"
-            }
-        },
-        {
-            "protocol": "blackhole",
-            "tag": "block"
-        }
-    ]
-EOF
-    
-    # 创建 route.json 文件
-    cat <<EOF > /etc/V2bX/route.json
-    {
-        "domainStrategy": "AsIs",
-        "rules": [
-            {
-                "type": "field",
-                "outboundTag": "block",
-                "ip": [
-                    "geoip:private"
-                ]
-            },
-            {
-                "type": "field",
-                "outboundTag": "block",
-                "domain": [
-                    "regexp:(api|ps|sv|offnavi|newvector|ulog.imap|newloc)(.map|).(baidu|n.shifen).com",
-                    "regexp:(.+.|^)(360|so).(cn|com)",
-                    "regexp:(Subject|HELO|SMTP)",
-                    "regexp:(torrent|.torrent|peer_id=|info_hash|get_peers|find_node|BitTorrent|announce_peer|announce.php?passkey=)",
-                    "regexp:(^.@)(guerrillamail|guerrillamailblock|sharklasers|grr|pokemail|spam4|bccto|chacuo|027168).(info|biz|com|de|net|org|me|la)",
-                    "regexp:(.?)(xunlei|sandai|Thunder|XLLiveUD)(.)",
-                    "regexp:(..||)(dafahao|mingjinglive|botanwang|minghui|dongtaiwang|falunaz|epochtimes|ntdtv|falundafa|falungong|wujieliulan|zhengjian).(org|com|net)",
-                    "regexp:(ed2k|.torrent|peer_id=|announce|info_hash|get_peers|find_node|BitTorrent|announce_peer|announce.php?passkey=|magnet:|xunlei|sandai|Thunder|XLLiveUD|bt_key)",
-                    "regexp:(.+.|^)(360).(cn|com|net)",
-                    "regexp:(.*.||)(guanjia.qq.com|qqpcmgr|QQPCMGR)",
-                    "regexp:(.*.||)(rising|kingsoft|duba|xindubawukong|jinshanduba).(com|net|org)",
-                    "regexp:(.*.||)(netvigator|torproject).(com|cn|net|org)",
-                    "regexp:(..||)(visa|mycard|gash|beanfun|bank).",
-                    "regexp:(.*.||)(gov|12377|12315|talk.news.pts.org|creaders|zhuichaguoji|efcc.org|cyberpolice|aboluowang|tuidang|epochtimes|zhengjian|110.qq|mingjingnews|inmediahk|xinsheng|breakgfw|chengmingmag|jinpianwang|qi-gong|mhradio|edoors|renminbao|soundofhope|xizang-zhiye|bannedbook|ntdtv|12321|secretchina|dajiyuan|boxun|chinadigitaltimes|dwnews|huaglad|oneplusnews|epochweekly|cn.rfi).(cn|com|org|net|club|net|fr|tw|hk|eu|info|me)",
-                    "regexp:(.*.||)(miaozhen|cnzz|talkingdata|umeng).(cn|com)",
-                    "regexp:(.*.||)(mycard).(com|tw)",
-                    "regexp:(.*.||)(gash).(com|tw)",
-                    "regexp:(.bank.)",
-                    "regexp:(.*.||)(pincong).(rocks)",
-                    "regexp:(.*.||)(taobao).(com)",
-                    "regexp:(.*.||)(laomoe|jiyou|ssss|lolicp|vv1234|0z|4321q|868123|ksweb|mm126).(com|cloud|fun|cn|gs|xyz|cc)",
-                    "regexp:(flows|miaoko).(pages).(dev)"
-                ]
-            },
-            {
-                "type": "field",
-                "outboundTag": "block",
-                "ip": [
-                    "127.0.0.1/32",
-                    "10.0.0.0/8",
-                    "fc00::/7",
-                    "fe80::/10",
-                    "172.16.0.0/12"
-                ]
-            },
-            {
-                "type": "field",
-                "outboundTag": "block",
-                "protocol": [
-                    "bittorrent"
-                ]
-            }
-        ]
-    }
-EOF
-
-    ipv6_support=$(check_ipv6_support)
-    dnsstrategy="ipv4_only"
-    if [ "$ipv6_support" -eq 1 ]; then
-        dnsstrategy="prefer_ipv4"
-    fi
-    # 创建 sing_origin.json 文件
-    cat <<EOF > /etc/V2bX/sing_origin.json
-{
-  "dns": {
-    "servers": [
-      {
-        "tag": "cf",
-        "address": "1.1.1.1"
-      }
-    ],
-    "strategy": "$dnsstrategy"
-  },
-  "outbounds": [
-    {
-      "tag": "direct",
-      "type": "direct",
-      "domain_resolver": {
-        "server": "cf",
-        "strategy": "$dnsstrategy"
-      }
-    },
-    {
-      "type": "block",
-      "tag": "block"
-    }
-  ],
-  "route": {
-    "rules": [
-      {
-        "ip_is_private": true,
-        "outbound": "block"
-      },
-      {
-        "domain_regex": [
-            "(api|ps|sv|offnavi|newvector|ulog.imap|newloc)(.map|).(baidu|n.shifen).com",
-            "(.+.|^)(360|so).(cn|com)",
-            "(Subject|HELO|SMTP)",
-            "(torrent|.torrent|peer_id=|info_hash|get_peers|find_node|BitTorrent|announce_peer|announce.php?passkey=)",
-            "(^.@)(guerrillamail|guerrillamailblock|sharklasers|grr|pokemail|spam4|bccto|chacuo|027168).(info|biz|com|de|net|org|me|la)",
-            "(.?)(xunlei|sandai|Thunder|XLLiveUD)(.)",
-            "(..||)(dafahao|mingjinglive|botanwang|minghui|dongtaiwang|falunaz|epochtimes|ntdtv|falundafa|falungong|wujieliulan|zhengjian).(org|com|net)",
-            "(ed2k|.torrent|peer_id=|announce|info_hash|get_peers|find_node|BitTorrent|announce_peer|announce.php?passkey=|magnet:|xunlei|sandai|Thunder|XLLiveUD|bt_key)",
-            "(.+.|^)(360).(cn|com|net)",
-            "(.*.||)(guanjia.qq.com|qqpcmgr|QQPCMGR)",
-            "(.*.||)(rising|kingsoft|duba|xindubawukong|jinshanduba).(com|net|org)",
-            "(.*.||)(netvigator|torproject).(com|cn|net|org)",
-            "(..||)(visa|mycard|gash|beanfun|bank).",
-            "(.*.||)(gov|12377|12315|talk.news.pts.org|creaders|zhuichaguoji|efcc.org|cyberpolice|aboluowang|tuidang|epochtimes|zhengjian|110.qq|mingjingnews|inmediahk|xinsheng|breakgfw|chengmingmag|jinpianwang|qi-gong|mhradio|edoors|renminbao|soundofhope|xizang-zhiye|bannedbook|ntdtv|12321|secretchina|dajiyuan|boxun|chinadigitaltimes|dwnews|huaglad|oneplusnews|epochweekly|cn.rfi).(cn|com|org|net|club|net|fr|tw|hk|eu|info|me)",
-            "(.*.||)(miaozhen|cnzz|talkingdata|umeng).(cn|com)",
-            "(.*.||)(mycard).(com|tw)",
-            "(.*.||)(gash).(com|tw)",
-            "(.bank.)",
-            "(.*.||)(pincong).(rocks)",
-            "(.*.||)(taobao).(com)",
-            "(.*.||)(laomoe|jiyou|ssss|lolicp|vv1234|0z|4321q|868123|ksweb|mm126).(com|cloud|fun|cn|gs|xyz|cc)",
-            "(flows|miaoko).(pages).(dev)"
-        ],
-        "outbound": "block"
-      },
-      {
-        "outbound": "direct",
-        "network": [
-          "udp","tcp"
-        ]
-      }
-    ]
-  },
-  "experimental": {
-    "cache_file": {
-      "enabled": true
-    }
-  }
-}
-EOF
-
-    # 创建 hy2config.yaml 文件           
-    cat <<EOF > /etc/V2bX/hy2config.yaml
-quic:
-  initStreamReceiveWindow: 8388608
-  maxStreamReceiveWindow: 8388608
-  initConnReceiveWindow: 20971520
-  maxConnReceiveWindow: 20971520
-  maxIdleTimeout: 30s
-  maxIncomingStreams: 1024
-  disablePathMTUDiscovery: false
-ignoreClientBandwidth: false
-disableUDP: false
-udpIdleTimeout: 60s
-resolver:
-  type: system
-acl:
-  inline:
-    - direct(geosite:google)
-    - reject(geosite:cn)
-    - reject(geoip:cn)
-masquerade:
-  type: 404
-EOF
-    echo -e "${green}V2bX 配置文件生成完成，正在重新启动 V2bX 服务${plain}"
-    restart 0
-    before_show_menu
-}
-
-# 放开防火墙端口
-open_ports() {
-    systemctl stop firewalld.service 2>/dev/null
-    systemctl disable firewalld.service 2>/dev/null
-    setenforce 0 2>/dev/null
-    ufw disable 2>/dev/null
-    iptables -P INPUT ACCEPT 2>/dev/null
-    iptables -P FORWARD ACCEPT 2>/dev/null
-    iptables -P OUTPUT ACCEPT 2>/dev/null
-    iptables -t nat -F 2>/dev/null
-    iptables -t mangle -F 2>/dev/null
-    iptables -F 2>/dev/null
-    iptables -X 2>/dev/null
-    netfilter-persistent save 2>/dev/null
-    echo -e "${green}放开防火墙端口成功！${plain}"
-}
-
-show_usage() {
-    echo "V2bX 管理脚本使用方法: "
-    echo "------------------------------------------"
-    echo "V2bX              - 显示管理菜单 (功能更多)"
-    echo "V2bX start        - 启动 V2bX"
-    echo "V2bX stop         - 停止 V2bX"
-    echo "V2bX restart      - 重启 V2bX"
-    echo "V2bX status       - 查看 V2bX 状态"
-    echo "V2bX enable       - 设置 V2bX 开机自启"
-    echo "V2bX disable      - 取消 V2bX 开机自启"
-    echo "V2bX log          - 查看 V2bX 日志"
-    echo "V2bX x25519       - 生成 x25519 密钥"
-    echo "V2bX generate     - 生成 V2bX 配置文件"
-    echo "V2bX update       - 更新 V2bX"
-    echo "V2bX update x.x.x - 安装 V2bX 指定版本"
-    echo "V2bX install      - 安装 V2bX"
-    echo "V2bX uninstall    - 卸载 V2bX"
-    echo "V2bX version      - 查看 V2bX 版本"
-    echo "------------------------------------------"
-}
-
-show_menu() {
-    echo -e "
-  ${green}V2bX 后端管理脚本，${plain}${red}不适用于docker${plain}
---- https://github.com/DesuwaDev/V2bX ---
-  ${green}0.${plain} 修改配置
-————————————————
-  ${green}1.${plain} 安装 V2bX
-  ${green}2.${plain} 更新 V2bX
-  ${green}3.${plain} 卸载 V2bX
-————————————————
-  ${green}4.${plain} 启动 V2bX
-  ${green}5.${plain} 停止 V2bX
-  ${green}6.${plain} 重启 V2bX
-  ${green}7.${plain} 查看 V2bX 状态
-  ${green}8.${plain} 查看 V2bX 日志
-————————————————
-  ${green}9.${plain} 设置 V2bX 开机自启
-  ${green}10.${plain} 取消 V2bX 开机自启
-————————————————
-  ${green}11.${plain} 一键安装 bbr (最新内核)
-  ${green}12.${plain} 查看 V2bX 版本
-  ${green}13.${plain} 生成 X25519 密钥
-  ${green}14.${plain} 升级 V2bX 维护脚本
-  ${green}15.${plain} 生成 V2bX 配置文件
-  ${green}16.${plain} 放行 VPS 的所有网络端口
-  ${green}17.${plain} 退出脚本
- "
- #后续更新可加入上方字符串中
-    show_status
-    echo && read -rp "请输入选择 [0-17]: " num
-
-    case "${num}" in
-        0) config ;;
-        1) check_uninstall && install ;;
-        2) check_install && update ;;
-        3) check_install && uninstall ;;
-        4) check_install && start ;;
-        5) check_install && stop ;;
-        6) check_install && restart ;;
-        7) check_install && status ;;
-        8) check_install && show_log ;;
-        9) check_install && enable ;;
-        10) check_install && disable ;;
-        11) install_bbr ;;
-        12) check_install && show_V2bX_version ;;
-        13) check_install && generate_x25519_key ;;
-        14) update_shell ;;
-        15) generate_config_file ;;
-        16) open_ports ;;
-        17) exit ;;
-        *) echo -e "${red}请输入正确的数字 [0-16]${plain}" ;;
-    esac
-}
-
-
-if [[ $# > 0 ]]; then
-    case $1 in
-        server|run|check|configure|version|ready|synctime|x25519|start|stop|status|restart|log)
-            exec /usr/local/V2bX/V2bX "$@" ;;
-        reload)
-            shift
-            exec /usr/local/V2bX/V2bX reload --reload-dir /run/V2bX "$@" ;;
-        "enable") check_install 0 && enable 0 ;;
-        "disable") check_install 0 && disable 0 ;;
-        "update") check_install 0 && update 0 $2 ;;
-        "config") config $* ;;
-        "generate") generate_config_file ;;
-        "install") check_uninstall 0 && install 0 ;;
-        "uninstall") check_install 0 && uninstall 0 ;;
-        "update_shell") update_shell ;;
-        *) show_usage
-    esac
-else
-    show_menu
-fi
+case ${1:-menu} in
+    menu) menu ;;
+    install|update) shift; run_installer "$@" ;;
+    uninstall) uninstall ;;
+    enable|disable) boot "$1" ;;
+    config) edit_config ;;
+    generate) wizard new ;;
+    add) wizard add ;;
+    cert) wizard cert ;;
+    network) wizard network ;;
+    remove) wizard remove ;;
+    backup) backup ;;
+    restore) restore_config ;;
+    update_shell) update_shell ;;
+    help|--help|-h)
+        echo "V2bX 交互菜单   generate / add / cert / network / remove / config"
+        echo "维护   backup / restore / enable / disable / update [版本] / update_shell / uninstall"
+        "$bin" --help ;;
+    *) exec "$bin" "$@" ;;
+esac

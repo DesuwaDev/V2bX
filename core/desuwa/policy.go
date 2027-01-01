@@ -102,6 +102,17 @@ func (p *Plan) policy(n *service.Node, c *profile, o options) error {
 	if e := l.strategy(o.DomainStrategy); e != nil {
 		return e
 	}
+	switch o.OutboundFamily {
+	case "", "auto":
+	case "ipv4":
+		l.family = "ipv4_only"
+		n.Deny = append(n.Deny, "::/0")
+	case "ipv6":
+		l.family = "ipv6_only"
+		n.Deny = append(n.Deny, "0.0.0.0/0")
+	default:
+		return errors.New("OutboundFamily must be auto, ipv4 or ipv6")
+	}
 	n.DomainStrategy = l.family
 	n.DialFastOpen = l.fastOpen
 	if len(l.groups) > 0 {

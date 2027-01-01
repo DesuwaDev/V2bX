@@ -10,14 +10,13 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"github.com/DesuwaDev/Desuwa-Core/service"
 	"github.com/InazumaV/V2bX/conf"
 	"math/big"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -36,6 +35,14 @@ func (p *Plan) certificate(n *service.Node, c conf.CertConfig) error {
 	n.TLS = &service.Certificate{Cert: c.CertFile, Key: c.KeyFile}
 	n.RejectSNI = c.RejectUnknownSni
 	if c.CertMode != "file" {
+		for _, other := range p.certs {
+			if c.CertFile == other.CertFile || c.KeyFile == other.KeyFile || c.CertFile == other.KeyFile || c.KeyFile == other.CertFile {
+				if !reflect.DeepEqual(other, c) {
+					return errors.New("不同证书不能共用输出路径")
+				}
+				return nil
+			}
+		}
 		p.certs = append(p.certs, c)
 	}
 	return nil
@@ -65,7 +72,7 @@ func writePrivate(name string, data []byte, mode os.FileMode) error {
 
 func issue(ctx context.Context, c conf.CertConfig) error {
 	host := c.CertDomain
-	if host == "" || strings.ContainsAny(host, "/\\ \t\r\n") || strings.HasPrefix(host, "-") {
+	if !ValidCertHost(host, c.CertMode == "dns", c.CertMode == "self") || strings.ContainsAny(host, "/\\ \t\r\n") || strings.HasPrefix(host, "-") {
 		return errors.New("invalid CertDomain")
 	}
 	_, e1 := os.Stat(c.CertFile)
@@ -85,6 +92,12 @@ func issue(ctx context.Context, c conf.CertConfig) error {
 		cert, e := x509.ParseCertificate(block.Bytes)
 		if e != nil {
 			return e
+		}
+		if !covers(cert, host) {
+			return errors.New("已有证书未覆盖指定域名，请使用独立路径")
+		}
+		if _, e := tls.LoadX509KeyPair(c.CertFile, c.KeyFile); e != nil {
+			return errors.New("当前证书和私钥不匹配")
 		}
 		if time.Until(cert.NotAfter) > 30*24*time.Hour {
 			return nil
@@ -129,21 +142,8 @@ func issue(ctx context.Context, c conf.CertConfig) error {
 		if e := os.MkdirAll(dir, 0700); e != nil {
 			return e
 		}
-		args := []string{"--path", dir, "--email", c.Email, "--domains", host, "--accept-tos"}
-		if c.CertMode == "http" {
-			args = append(args, "--http")
-		} else {
-			args = append(args, "--dns", c.Provider)
-		}
-		task, stop := context.WithTimeout(ctx, 8*time.Minute)
-		defer stop()
-		cmd := exec.CommandContext(task, "lego", append(args, "run")...)
-		cmd.Env = os.Environ()
-		for k, v := range c.DNSEnv {
-			cmd.Env = append(cmd.Env, k+"="+v)
-		}
-		if e := cmd.Run(); e != nil {
-			return fmt.Errorf("ACME failed (requires lego on PATH): %w", e)
+		if e := runLego(ctx, c, dir); e != nil {
+			return e
 		}
 		stem := filepath.Join(dir, "certificates", strings.ReplaceAll(host, "*", "_"))
 		var e error
@@ -155,7 +155,7 @@ func issue(ctx context.Context, c conf.CertConfig) error {
 		}
 	}
 	pair, e := tls.X509KeyPair(crt, key)
-	if e != nil || pair.Leaf == nil || time.Now().Before(pair.Leaf.NotBefore) || time.Now().After(pair.Leaf.NotAfter) {
+	if e != nil || pair.Leaf == nil || !covers(pair.Leaf, host) || time.Now().Before(pair.Leaf.NotBefore) || time.Now().After(pair.Leaf.NotAfter) {
 		return errors.New("invalid replacement certificate")
 	}
 	var previous []byte
@@ -177,7 +177,16 @@ func issue(ctx context.Context, c conf.CertConfig) error {
 	return nil
 }
 func (p *Plan) Certificates(ctx context.Context) error {
+	return p.Provision(ctx, nil)
+}
+
+// Provision limits a wizard operation to the selected output paths; scheduled
+// renewal and explicit full maintenance pass nil to process all managed pairs.
+func (p *Plan) Provision(ctx context.Context, selected map[string]bool) error {
 	for _, c := range p.certs {
+		if selected != nil && !selected[c.CertFile] {
+			continue
+		}
 		if e := issue(ctx, c); e != nil {
 			return e
 		}

@@ -21,6 +21,26 @@ V2bX log
 
 本地检查不请求面板。在线检查会读取面板快照，不打开业务端口、不签发证书、不执行更新。面板地址使用 HTTPS，回环测试允许 HTTP。检查命令需要能读取密钥及证书。使用环境变量时，也要给检查命令提供同一个变量。
 
+### 安装向导与日常管理
+
+首次安装会写入示例。向导只将与发行包逐字节一致的示例识别为未配置。真实配置需要输入 `yes`，通过预检后以 0600 权限备份到同目录，再原子替换。取消或校验失败保留原配置。向导保存时会重新格式化 JSON，注释保留在原始备份中。使用 Include 的节点请直接编辑被引用的文件。
+
+输入 `V2bX` 进入菜单。菜单由 Bash 提供，在没有 Bash 的精简容器内可以使用右栏二进制命令。
+
+| 功能 | 命令 |
+| --- | --- |
+| 查看节点、证书到期和地址策略 | `V2bX inspect` |
+| 重新生成或追加节点 | `V2bX configure --check-panel` 或增加 `--mode add` |
+| 单独换证或更新网络设置 | `V2bX configure --check-panel --mode cert` 或 `--mode network` |
+| 移除节点 | `V2bX configure --check-panel --mode remove` |
+| 核对面板与本地策略 | `V2bX check --panel`，输出中 dns 为 local、panel 或 system，block_groups 表示本地与面板的拦截规则组数 |
+| 管理证书 | `V2bX certificates` 检查托管证书并在需要时签发或续期。仅查看请用 `V2bX inspect` |
+
+- HTTP 验证需要公网可访问 TCP 80，域名记录应指向节点。DNS 验证可申请泛域名。支持 Cloudflare、阿里云、腾讯云和自定义 lego 服务商。可隐藏输入 DNS 凭据，或配置服务环境变量。配置和备份可能包含明文凭据，请限制读取权限。
+- 向导会在确认后按需安装固定摘要的 lego v5，或使用已安装的 lego v4/v5。只有自动申请需要它。内置 `check` 和 `check --panel` 不签发证书。在线向导在首次签发前用临时证书检查面板，正式签发后再核对实际密钥对。新签发文件按方式和域名分开命名。
+- 已有证书可用 `/etc/V2bX/fullchain.cer`、`/etc/V2bX/cert.key` 或指定绝对路径。向导校验名称、有效期和密钥匹配，不会替换已有证书模式的文件。自签模式需要客户端信任。
+- `DomainStrategy` 的 `ipv4_only`、`ipv6_only` 只筛选域名解析结果，`prefer_ipv4`、`prefer_ipv6` 用于排序。要同时限制客户端直接提交的 IP 地址，可使用 `OutboundFamily` 的 `ipv4` 或 `ipv6`。严格模式也会约束内核校验的 DNS 上游地址，请使用相同地址族的上游。监听 IP 和面板管理连接独立设置。
+
 ### 小内存机器离线安装
 
 在私有临时目录中核对 ZIP 与发布方提供的校验值后，按下列步骤安装。ARM64 使用对应文件名。此方式从 ZIP 直接写入安装目录，可以避免在内存文件系统中重复存放解压后的程序。
@@ -37,7 +57,7 @@ unzip -p "$archive" deploy.sh >deploy.sh && sh ./deploy.sh --zip "$archive"
 - systemd 使用 `/etc/default/V2bX`，OpenRC 使用 `/etc/conf.d/V2bX`。令牌使用简单的 `V2BX_TOKEN=值` 格式。OpenRC 的日志在 `/var/log/V2bX.log`。
 - Alpine 的离线部署脚本使用 POSIX sh。安装 Bash 后可用交互管理菜单。未运行服务管理器的容器请前台运行 `/usr/local/V2bX/V2bX server -c /etc/V2bX/config.json`，由容器管理程序控制启停。需要开机自启时，先在容器内正常启动 OpenRC，再执行部署脚本。
 - 启动检查会等待监听器就绪。端口冲突、错误密钥和无效配置会导致启动失败。更新运行中的服务时先预检，失败保留旧配置。新服务未就绪会恢复旧程序和服务定义。停止的服务在更新后保持停止。
-- 初始证书可通过 `CertMode=file` 指定。自签模式为 `self`。HTTP 与 DNS 自动签发依赖运行环境提供 `lego`，需预先配置域名和账号。证书续签与系统时间同步应在实际部署环境复核。
+- 初始证书可通过 `CertMode=file` 指定。自签模式为 `self`。HTTP 与 DNS 自动签发使用 `lego`，需预先配置域名和账号。证书续签与系统时间同步应在实际部署环境复核。
 
 ## 节点和面板同步
 
