@@ -26,6 +26,8 @@ type wizardUI struct {
 	in        *bufio.Reader
 	out       io.Writer
 	tty       bool
+	color     bool
+	width     int
 	err       error
 	acme      bool
 	needsCert bool
@@ -42,6 +44,19 @@ func init() {
 	c.RunE = func(*cobra.Command, []string) error {
 		_, err := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TCGETS)
 		w := wizardUI{in: bufio.NewReader(os.Stdin), out: os.Stderr, tty: err == nil}
+		w.width = 80
+		win, e := unix.IoctlGetWinsize(int(os.Stderr.Fd()), unix.TIOCGWINSZ)
+		if e == nil && win.Col > 0 {
+			w.width = int(win.Col)
+		}
+		switch os.Getenv("V2BX_COLOR") {
+		case "always", "on", "1":
+			w.color = true
+		case "never", "off", "0":
+		default:
+			w.color = e == nil && os.Getenv("TERM") != "" && os.Getenv("TERM") != "dumb"
+		}
+		w.color = w.color && os.Getenv("NO_COLOR") == ""
 		return w.run(path, mode, preflight)
 	}
 	command.AddCommand(c)
@@ -49,9 +64,53 @@ func init() {
 
 var cancelled = errors.New("已取消，配置未变更")
 
+// Use the prompt stream for terminal detection. Piped automation remains plain.
+func (w *wizardUI) style(code, text string) string {
+	if !w.color {
+		return text
+	}
+	return "\x1b[" + code + "m" + text + "\x1b[0m"
+}
+
+func (w *wizardUI) choices(labels ...string) {
+	widest := 0
+	width := func(label string) int {
+		size := 0
+		for _, c := range label {
+			size++
+			if c > 127 {
+				size++
+			}
+		}
+		return size
+	}
+	for _, v := range labels {
+		widest = max(widest, width(v))
+	}
+	size := widest + 5
+	columns := max(1, min(4, (w.width-1)/size))
+	var row strings.Builder
+	for i, v := range labels {
+		row.WriteString(w.style("1;36", fmt.Sprintf("%2d", i+1)))
+		row.WriteString(" " + v)
+		if (i+1)%columns == 0 || i+1 == len(labels) {
+			w.print("%s", row.String())
+			row.Reset()
+		} else {
+			row.WriteString(strings.Repeat(" ", widest+2-width(v)))
+		}
+	}
+}
+
 func (w *wizardUI) print(format string, args ...any) {
 	if w.err == nil {
-		fmt.Fprintf(w.out, format+"\n", args...)
+		msg := fmt.Sprintf(format, args...)
+		if strings.HasPrefix(format, "\n") {
+			msg = w.style("1;36", msg)
+		} else if strings.HasPrefix(format, "输入无效") {
+			msg = w.style("1;33", msg)
+		}
+		fmt.Fprintln(w.out, msg)
 	}
 }
 func (w *wizardUI) read(prompt string, secret bool) string {
@@ -78,7 +137,7 @@ func (w *wizardUI) read(prompt string, secret bool) string {
 		defer unix.IoctlSetTermios(fd, unix.TCSETS, orig)
 		defer fmt.Fprintln(w.out)
 	}
-	fmt.Fprint(w.out, prompt, "  ")
+	fmt.Fprint(w.out, w.style("1;36", "> "), w.style("1", prompt), "  ")
 	s, e := w.in.ReadString('\n')
 	s = strings.TrimSpace(s)
 	if e != nil || s == "0" {
@@ -127,8 +186,7 @@ func validPanel(host string) bool {
 	return e == nil && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && (u.Scheme == "https" || u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())
 }
 func (w *wizardUI) network(item entry) {
-	w.print("  1 自动      2 仅解析 IPv4   3 仅解析 IPv6")
-	w.print("  4 优先 IPv4  5 优先 IPv6    6 仅 IPv4 出站  7 仅 IPv6 出站")
+	w.choices("自动", "仅解析 IPv4", "仅解析 IPv6", "优先 IPv4", "优先 IPv6", "仅 IPv4 出站", "仅 IPv6 出站")
 	choice := w.pick("目标地址策略 [1]", "1", "1", "2", "3", "4", "5", "6", "7")
 	if w.err != nil {
 		return
@@ -172,7 +230,7 @@ func (w *wizardUI) add(nodes []any, dir string) []any {
 			addr = w.ask("监听 IP [0.0.0.0]，双栈可填 ::", "0.0.0.0", validIP)
 		}
 		w.print("\n  02   节点 %d", len(nodes)+1)
-		w.print("  1 Shadowsocks   2 VLESS     3 VMess     4 Hysteria\n  5 Hysteria2     6 Trojan    7 TUIC      8 AnyTLS\n  9 Naive        10 HTTP     11 SOCKS")
+		w.choices("Shadowsocks", "VLESS", "VMess", "Hysteria", "Hysteria2", "Trojan", "TUIC", "AnyTLS", "Naive", "HTTP", "SOCKS")
 		idx, _ := strconv.Atoi(w.ask("选择协议", "", func(s string) bool { i, e := strconv.Atoi(s); return e == nil && i > 0 && i < len(types) }))
 		id, _ := strconv.Atoi(w.ask("XBoard 节点 ID（同面板不可重复）", "", func(s string) bool { return positive(s) && !seen[host+"/"+s] }))
 		if w.err != nil {

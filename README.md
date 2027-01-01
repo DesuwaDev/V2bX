@@ -25,7 +25,10 @@ V2bX log
 
 首次安装会写入示例。向导只将与发行包逐字节一致的示例识别为未配置。真实配置需要输入 `yes`，通过预检后以 0600 权限备份到同目录，再原子替换。取消或校验失败保留原配置。向导保存时会重新格式化 JSON，注释保留在原始备份中。使用 Include 的节点请直接编辑被引用的文件。
 
-输入 `V2bX` 进入菜单。菜单由 Bash 提供，在没有 Bash 的精简容器内可以使用右栏二进制命令。
+输入 `V2bX` 进入菜单。按 `s` 看状态、`l` 看日志、`c` 本地校验、`q` 或 `0` 退出。六个分区保留原编号，随终端宽度切换布局。青色用于操作编号，绿色标出启动和校验，黄色提醒变更，红色标出停止、移除和卸载。systemd 运行时显示进程当前 RSS，窄屏自动隐藏。
+
+- 在交互终端自动启用颜色，重定向默认输出纯文本。`V2bX menu --color=always` 强制上色，`V2bX menu --no-color` 关闭颜色。环境变量 `V2BX_COLOR=always|auto|never` 同时控制向导。非空 `NO_COLOR` 优先。设置 `V2BX_CLEAR=0` 保留上屏输出。
+- `V2bX update_shell` 只更新管理脚本，内核和配置向导随程序包更新。无 Bash 的精简容器可以直接使用下面的二进制命令。
 
 | 功能 | 命令 |
 | --- | --- |
@@ -109,10 +112,10 @@ V2bX trace --target 1.1.1.1:53 --network udp
 | 保留 XBoard | `Cores[].Type` 选择 `sing`、`sb`、`sing-box` 或 `mihomo`、`clash.meta`，`OriginalPath` 指向对应的 JSON 或 YAML 节点策略。面板节点由 XBoard 授权，策略文件禁止暗中追加监听器 |
 | 独立 JSON | `V2bX check -c standalone.json` 支持顶层 sing-box `inbounds`，支持含凭据的 mixed、socks、http、naive、VLESS、VMess、Trojan、AnyTLS、Shadowsocks、Hysteria 两代、TUIC。支持证书文件和部分传输。按协议提供 UUID、密码或用户名和密码。沿用内核凭据强度和 TLS 要求 |
 | 独立 YAML | 以 `.yaml` 或 `.yml` 结尾。支持回环地址的 mixed-port、port、socks-port，必须配置 authentication。先 check，再用 `V2bX server -c 文件名` 启动。独立文件不走 XBoard 上报 |
-| Mihomo 规则 | rule 模式，域名、后缀、关键词、正则、IP-CIDR、源 CIDR、源和目标端口、NETWORK、GEOSITE、GEOIP、RULE-SET、AND、OR、NOT、MATCH。支持 inline、file、HTTPS 的 domain、ipcidr、classical 提供器，支持文本和 YAML |
+| Mihomo 规则 | rule 模式，域名、后缀、关键词、正则、IP-CIDR、源 CIDR、源和目标端口、NETWORK、GEOSITE、GEOIP、RULE-SET、AND、OR、NOT、MATCH。支持 inline、file、HTTPS 的 domain、ipcidr、classical 提供器，支持文本和 YAML。domain 和 ipcidr 的文件或 HTTPS 源也可用 `format: mrs`。MRS v1 单份压缩上限 2 MiB，解压上限 4 MiB，每份策略合计解压上限 8 MiB |
 | Mihomo DNS | hosts、nameserver、nameserver-policy、顺序备用服务器、fake-ip 和常见的过滤模式。备用仅在主查询失败或无可用地址时使用。没有模拟并发查询及地理筛选 |
-| Mihomo 代理提供器 | `proxy-providers` 支持 inline、file、HTTPS。组内可用 `use`、`include-all`、`include-all-proxies`、`include-all-providers`，按名称和类型过滤。仅限下述 YAML 节点与 TCP 代理 |
-| TCP 代理组 | selector 或 select 选择默认成员，urltest 或 url-test 在使用时按间隔发送 HEAD，fallback 按序切换，load-balance 轮询或按目标散列。建议显式配置自有 URL，默认探测 www.gstatic.com。选择切换通过改配置热重载完成 |
+| Mihomo 代理提供器 | `proxy-providers` 支持 inline、file、HTTPS。组内可用 `use`、`include-all`、`include-all-proxies`、`include-all-providers`，按名称和类型过滤。支持下述 YAML 代理和 UDP 选项 |
+| TCP 与 UDP 代理组 | selector 或 select 选择默认成员，urltest 或 url-test 在使用时按间隔发送 HEAD，fallback 按序切换，load-balance 轮询或按目标散列。建议显式配置自有 URL，默认探测 www.gstatic.com。可修改配置热重载，独立模式还可通过下述本机接口切换 selector |
 | 额外保护 | 检查循环、未知成员和过深嵌套。组外不会自动直连。路由代理不支持的 UDP 会被拒绝，独立的 SOCKS5 UDP 和面板链式 UDP 路径不受影响 |
 
 独立 YAML 的最小示例。把示例密码换成自己的随机长密码，配置文件权限设为 0600。
@@ -125,6 +128,19 @@ rules:
   - DOMAIN-SUFFIX,blocked.example,REJECT
   - MATCH,DIRECT
 ```
+
+#### UDP 出站和策略组
+
+YAML 代理显式设置 `udp: true`。JSON 出站可用 `"network":"udp"` 限定 UDP，或 `"network":["tcp","udp"]` 同时启用两种网络。默认保留既有 TCP 出站行为。HTTP CONNECT 拒绝 UDP。代理组可通过 YAML 的 `disable-udp: true` 或 JSON 的 `disable_udp` 拒绝 UDP。
+
+- 支持 SOCKS5、SS 与 SS2022、Trojan、AnyTLS、TUIC、Hysteria 两代，以及 VLESS、VMess 的原生 UDP、XUDP 和 PacketAddr。后两种编码用 YAML 的 `packet-encoding` 或 JSON 的 `packet_encoding` 指定 `xudp` 或 `packetaddr`。Vision 使用 XUDP。加密、传输和证书选项仍须通过校验。
+- 单个 UDP 关联最多同时保留八个代理目标，按代理、原目的和解析结果隔离回复。建链失败时可以尝试同组可用成员。静默丢包不会自动触发切换。禁用 UDP、成员不可用或与另一个代理出站冲突时不会绕过策略直接发包。使用 `V2bX trace -c config.yaml --network udp --target 1.1.1.1:443` 检查判定。
+
+#### 独立模式的本机代理组接口
+
+默认关闭。独立 YAML 配置 `external-controller: 127.0.0.1:9090` 和 `secret`。独立 JSON 使用 `experimental.clash_api.external_controller` 和同级 `secret`。密钥要求 16 到 256 个不含空格的可打印 ASCII 字符，请使用随机值。只接受数字回环地址，禁止通过 XBoard 的 OriginalPath 打开控制端口。修改监听地址或密钥需重启。禁止转发或公开此接口。
+
+每个请求均须携带 `Authorization: Bearer <密钥>`。支持 `GET /version`、`GET /proxies`、`GET /proxies/{组名}`，以及用 `PUT /proxies/{组名}` 和请求体 `{"name":"成员名"}` 切换 selector。响应只列名称、类型、成员和 selector 选择。更改通过内核热重载提交，失败保留旧策略。选择只在内存生效，重新加载文件、刷新订阅或重启后按配置重新选择。
 
 #### 从本地或远程加载节点
 
@@ -153,7 +169,7 @@ rules:
 - 现代 `hijack-dns` 或旧 `dns` 出站需放在转发规则之前，由 `port: 53` 或 `protocol: dns` 指定。只接管已认证会话的 TCP/UDP 53 端口，处理 A、AAAA，其他类型返回 NOTIMP。不会修改宿主 DNS 或开放递归解析端口。
 - 兼容旧 `dns.fakeip` 和新 `type: fakeip` 的主要配置。FakeIP 放在首条 A/AAAA 查询规则或作为 final。真实解析使用常规 DNS。仅允许 198.18.0.0/15 内的范围和 IPv6 ULA。每个地址族最多 1024 条记录，租期 5 分钟，池满返回失败。相同网段热重载保留映射。重启后须重新查询。
 - 规则集支持本地和 HTTPS 远程 JSON 源文件以及 SRS 1 至 5 的域名、IP、网络、端口和逻辑字段。SRS 中的设备、应用等未支持字段会被拒绝。URL 仅来自本地配置，禁止重定向，可指定 `sha256`。单个下载上限 2 MiB，单个 SRS 解压上限 4 MiB。多个远程源按最短 `update_interval` 刷新整个计划，默认 24h。刷新失败保留旧计划并重试。
-- 仍不支持任意 TUN 或透明代理接管、按应用和进程分流、所有端点协议、Clash 控制器、任意嗅探改写、全部插件和所有平台专属功能。使用前请检查具体配置。内核每份 DNS 计划最多 16 个端点，每组最多 64 个成员，urltest 最多 16 个，顶层最多 256 条路由，逻辑规则最多 8 层。
+- 仍不支持任意 TUN 或透明代理接管、按应用和进程分流、所有端点协议、完整的 Clash 控制器和仪表盘、任意嗅探改写、全部插件和所有平台专属功能。使用前请检查具体配置。内核每份 DNS 计划最多 16 个端点，每组最多 64 个成员，urltest 最多 16 个，顶层最多 256 条路由，逻辑规则最多 8 层。
 
 ## 并发和内存
 
@@ -194,11 +210,11 @@ GOARCH=arm64 make CORE=../Desuwa-Core OUT=build_assets/V2bX-arm64
 make vm-payload CORE=../Desuwa-Core
 ```
 
-按照内核的 VM-VALIDATION.md 准备 KVM、离线依赖和已校验的测试程序。下列脚本只向一次性虚拟机传入测试夹具。各场景串行执行，禁止将 guest 脚本直接放到宿主执行。
+按照内核的 VM-VALIDATION.md 准备 KVM、离线依赖和已校验的测试程序。`wizard` 需要构建机的 `/usr/bin/script` 来测试真实终端。`mrs` 使用 `INTEROP_DIR` 下的 `test-mihomo` 和带 `with_clash_api` 的 `test-sing-box`，默认目录是 `$HOME/.cache/desuwa-interop`。下列脚本只向一次性虚拟机传入测试夹具。各场景串行执行，禁止将 guest 脚本直接放到宿主执行。
 
 ```sh
 export CORE=../Desuwa-Core XBOARD=../xboard
-for scenario in unit memory pressure burst pair pair-load alpine lxc mapped lxc29 systemd v2bx v2bx-audit soak soak29; do
+for scenario in wizard mrs unit memory pressure burst pair pair-load alpine lxc mapped lxc29 systemd v2bx v2bx-audit soak soak29; do
   bash script/test-vm.sh "$scenario" || exit 1
 done
 V2BX_ZIP="$PWD/V2bX-linux-64.zip" bash script/test-vm.sh archive

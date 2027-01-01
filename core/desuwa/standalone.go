@@ -212,6 +212,11 @@ func (p *Plan) standalone(path string, data []byte) error {
 	if len(profile.Inbounds) == 0 || len(profile.Inbounds) > 128 {
 		return errInbound
 	}
+	p.Control = profile.Experimental.Control
+	profile.Experimental.Control = ControlOptions{}
+	if err := p.Control.validate(); err != nil {
+		return err
+	}
 	raw := profile.Inbounds
 	profile.Inbounds = nil
 	var local localPolicy
@@ -233,5 +238,5 @@ func (p *Plan) standalone(path string, data []byte) error {
 		p.File.Nodes = append(p.File.Nodes, n)
 	}
 	p.remote = nil
-	return nil
+	return p.indexProxies()
 }

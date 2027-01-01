@@ -21,10 +21,15 @@ import (
 
 func (w *wizardUI) certificate(dir string) entry {
 	w.print("\n  03   TLS 证书")
-	w.print("  1 HTTP 自动申请    域名指向本机，公网 TCP 80 可用")
-	w.print("  2 DNS 自动申请     支持泛域名，需要 DNS 服务商授权")
-	w.print("  3 已有证书         默认路径或自定义绝对路径")
-	w.print("  4 自签证书         客户端需信任签发的证书")
+	if w.width < 56 {
+		w.choices("HTTP 申请", "DNS 申请", "已有证书", "自签证书")
+		w.print("HTTP 需公网 TCP 80，泛域名选 DNS。")
+	} else {
+		w.print("  1 HTTP 自动申请    域名指向本机，公网 TCP 80 可用")
+		w.print("  2 DNS 自动申请     支持泛域名，需要 DNS 服务商授权")
+		w.print("  3 已有证书         默认路径或自定义绝对路径")
+		w.print("  4 自签证书         客户端需信任签发的证书")
+	}
 	choice := w.pick("证书方式 [3]", "3", "1", "2", "3", "4")
 	mode := map[string]string{"1": "http", "2": "dns", "3": "file", "4": "self"}[choice]
 	host := strings.ToLower(w.ask("证书域名（不含 https:// 和端口）", "", func(s string) bool {
@@ -86,7 +91,7 @@ func (w *wizardUI) certificate(dir string) entry {
 }
 
 func (w *wizardUI) provider(item entry) {
-	w.print("  1 Cloudflare    2 阿里云    3 腾讯云    4 其他 lego 服务商")
+	w.choices("Cloudflare", "阿里云", "腾讯云", "其他 lego 服务商")
 	c := w.pick("DNS 服务商 [1]", "1", "1", "2", "3", "4")
 	provider := map[string]string{"1": "cloudflare", "2": "alidns", "3": "tencentcloud"}[c]
 	if c == "4" {

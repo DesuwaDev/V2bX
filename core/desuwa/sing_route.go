@@ -68,7 +68,8 @@ type singProfile struct {
 	Route        singRoute
 	Log          json.RawMessage
 	Experimental struct {
-		Cache json.RawMessage `json:"cache_file"`
+		Cache   json.RawMessage `json:"cache_file"`
+		Control ControlOptions  `json:"clash_api"`
 	}
 	NTP *struct {
 		Enabled bool
@@ -271,6 +272,9 @@ func (l *localPolicy) singFile(p *Plan, path string, data []byte) error {
 	return l.compileSing(p, path, s)
 }
 func (l *localPolicy) compileSing(p *Plan, path string, s singProfile) error {
+	if s.Experimental.Control != (ControlOptions{}) {
+		return errors.New("controller requires standalone mode")
+	}
 	if len(s.Inbounds)+len(s.Endpoints)+len(s.Services) > 0 || s.NTP != nil && s.NTP.Enabled {
 		return errors.New("standalone sing listeners, endpoints, services or NTP require separate configuration")
 	}

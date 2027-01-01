@@ -82,6 +82,16 @@ func integrated(ctx context.Context, path, controlDir string, check, online, wat
 	if err = plan.Certificates(ctx); err != nil {
 		return err
 	}
+	var changesAPI <-chan desuwa.Switch
+	var api *desuwa.Controller
+	if plan.Control.Listen != "" {
+		api, err = desuwa.OpenController(plan, version)
+		if err != nil {
+			return err
+		}
+		defer api.Close()
+		changesAPI = api.Changes()
+	}
 	var host service.Host
 	defer host.Close()
 	if err = host.Start(ctx, plan.File, wait); err != nil {
@@ -114,6 +124,9 @@ func integrated(ctx context.Context, path, controlDir string, check, online, wat
 	var retryDelay time.Duration
 	update := func(req context.Context) bool {
 		next, e := desuwa.Load(path)
+		if e == nil && next.Control != plan.Control {
+			e = fmt.Errorf("controller change requires restart")
+		}
 		if e == nil && next.Log.Output != plan.Log.Output {
 			e = fmt.Errorf("log output change requires restart")
 		}
@@ -128,6 +141,9 @@ func integrated(ctx context.Context, path, controlDir string, check, online, wat
 			return false
 		}
 		plan = next
+		if api != nil {
+			api.Publish(plan)
+		}
 		schedule()
 		seen = desuwa.Stamp(plan.Paths)
 		retryDelay = 0
@@ -140,6 +156,9 @@ func integrated(ctx context.Context, path, controlDir string, check, online, wat
 		select {
 		case <-ctx.Done():
 			return nil
+		case change := <-changesAPI:
+			plan = change.Apply(ctx, api, plan, &host)
+			continue
 		case req := <-requests:
 			req.Reply <- update(req.Context)
 			continue

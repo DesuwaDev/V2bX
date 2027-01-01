@@ -219,6 +219,12 @@ func (m *metaProfile) expandSources(p *Plan, path string) error {
 					}
 					v := item.v
 					item.tag = fmt.Sprintf("%s%d", prefix, len(m.Proxies))
+					if p.Control.Listen != "" {
+						if p.display == nil {
+							p.display = map[string]string{}
+						}
+						p.display[item.tag] = name + " / " + v.Name
+					}
 					v.Name = item.tag
 					m.Proxies = append(m.Proxies, v)
 				}

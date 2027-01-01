@@ -148,37 +148,132 @@ test_route() {
     yes_no "拉取 XBoard 最新策略并合并检查？" && args+=(--panel)
     "$bin" trace --target "$target" --domain "$host" --network "${net:-tcp}" --source "$src" "${args[@]}"
 }
-menu() {
-    local v state auto choice tag
-    while :; do
-        v=$("$bin" version 2>/dev/null | awk '/^V2bX /{print $2; exit}')
-        state=已停止; auto=关
-        running && state=运行中
+# Keep IDs stable. Each label is eight terminal cells, including ASCII.
+menu_style() {
+    accent= good= warn= bad= dim= bold= reset=
+    [[ -z ${NO_COLOR:-} ]] || return
+    case ${V2BX_COLOR:-auto} in
+        never|0|off) return ;;
+        always|1|on) ;;
+        *) [[ -t 1 && ${TERM:-dumb} != dumb ]] || return ;;
+    esac
+    accent=$'\033[1;36m'; good=$'\033[1;32m'; warn=$'\033[1;33m'
+    bad=$'\033[1;31m'; dim=$'\033[90m'; bold=$'\033[1m'; reset=$'\033[0m'
+}
+menu_width() {
+    local size= rows
+    if [[ -t 1 && -t 0 ]]; then
+        read -r rows size <<<"$(stty size 2>/dev/null)" || :
+    fi
+    size=${size:-${COLUMNS:-80}}
+    [[ $size =~ ^[1-9][0-9]{0,3}$ ]] || size=80
+    width=$size
+}
+menu_heading() {
+    local state auto tint pid rss= value version
+    version=$("$bin" version 2>/dev/null | awk '/^V2bX /{print $2; exit}')
+    [[ $version =~ ^[a-zA-Z0-9._+-]{1,20}$ ]] || version=未知
+    state=已停止; auto=关; tint=$warn
+    if [[ $init == foreground ]]; then
+        state=前台托管; tint=$accent; auto=外部
+    else
+        if running; then
+            state=运行中; tint=$good
+            if [[ $init == systemd && $width -ge 52 ]]; then
+                pid=$(systemctl show V2bX.service -p MainPID --value 2>/dev/null)
+                if [[ $pid =~ ^[1-9][0-9]*$ && -r /proc/$pid/status ]]; then
+                    value=$(awk '/^VmRSS:/{printf "%.1f", $2/1024}' "/proc/$pid/status" 2>/dev/null)
+                    [[ -z $value ]] || rss="   RSS $value MiB"
+                fi
+            fi
+        fi
         boot is-enabled >/dev/null 2>&1 && auto=开
-        [[ $init == foreground ]] && { state=前台托管; auto=外部管理; }
-        printf '\n  V2bX  /  %s    ·    %s\n  服务 %s    开机自启 %s\n' "${v:-未安装}" "$init" "$state" "$auto"
-        cat <<'MENU'
-
-  节点与证书
-    1  配置新节点 / 重新生成      2  追加节点
-    3  查看节点与证书到期日       4  申请或更换证书
-    5  地址策略与面板联动         6  移除单个节点
-    7  编辑配置并校验             8  检查及续签证书
-
-  服务与排障
-    9  启动       10  停止       11  重启       12  热重载
-   13  服务状态   14  实时日志   15  本地校验   16  面板预检
-   17  开机自启   18  取消自启   19  就绪检查   20  监听端口
-
-  维护与工具
-   21  备份配置   22  恢复备份   23  版本详情   24  X25519
-   25  更新程序   26  指定版本   27  更新菜单   28  安装 ACME
-   29  BBR 设置   30  放行端口   31  安装程序   32  卸载程序
-   33  模拟路由判定（不连接目标）
-
-    0  退出
-MENU
-        read -r -p "选择操作  " choice || return 0
+    fi
+    printf '%sV2bX%s' "$accent" "$reset"
+    ((width < 44)) || printf '  %sDesuwa Core%s' "$bold" "$reset"
+    if ((width < 26)); then printf '\n'; else printf '  '; fi
+    printf '%s%s%s' "$dim" "$version" "$reset"
+    if ((width >= 90)); then printf '     '; else printf '\n'; fi
+    printf '%s%s%s' "$tint" "$state" "$reset"
+    ((width < 34)) || printf '   %s' "$init"
+    ((width < 24)) || printf '   自启 %s%s' "$auto" "$rss"
+    printf '\n'
+}
+menu_item() {
+    local n=$1 paint=$accent
+    case $n in 6|10|18|32) paint=$bad ;; 11|22|25|26|29|30) paint=$warn ;; 9|12|15|16) paint=$good ;; esac
+    printf '%s%2d%s %s' "$paint" "$n" "$reset" "${labels[n]}"
+}
+menu_grid() {
+    local groups=1 cells=2 gap=2 gutter=4 base row col section index n i
+    local -a ids
+    if ((width >= 89)); then groups=3; gap=4; gutter=5
+    elif ((width >= 79)); then groups=3; gap=2; gutter=3
+    elif ((width >= 57)); then groups=2; gap=3; gutter=5
+    elif ((width >= 39)); then cells=3
+    elif ((width < 25)); then cells=1
+    fi
+    local block=$((11*cells+gap*(cells-1))) lines=$(((6+cells-1)/cells))
+    for ((base=0; base<6; base+=groups)); do
+        for ((col=0; col<groups; col++)); do
+            ((col == 0)) || printf '%*s' "$gutter" ''
+            printf '%s%s%s %s' "$bold" "${titles[base+col]}" "$reset" "$dim"
+            printf '%.*s%s' "$((block-9))" '--------------------------------------------' "$reset"
+        done
+        printf '\n'
+        for ((row=0; row<lines; row++)); do
+            for ((col=0; col<groups; col++)); do
+                section=$((base+col))
+                read -ra ids <<< "${sections[section]}"
+                ((col == 0)) || printf '%*s' "$gutter" ''
+                for ((i=0; i<cells; i++)); do
+                    index=$((row*cells+i)); n=${ids[index]:-}
+                    if [[ -z $n && $col == $((groups-1)) ]]; then break; fi
+                    ((i == 0)) || printf '%*s' "$gap" ''
+                    if [[ -n $n ]]; then menu_item "$n"; else printf '%11s' ''; fi
+                done
+            done
+            if ((groups == 1 && base == 5 && (row+1)*cells >= 3)); then printf '\n'; break; fi
+            printf '\n'
+        done
+        ((groups == 1 || base+groups >= 6)) || printf '\n'
+    done
+}
+menu() {
+    local choice tag width accent good warn bad dim bold reset
+    local -a titles=(节点配置 服务管理 状态诊断 证书备份 版本维护 网络工具)
+    local -a sections=('1 2 3 5 7 6' '9 10 11 12 17 18' '13 14 15 16 19 33' '4 8 28 24 21 22' '23 25 26 27 31 32' '20 29 30')
+    local -a labels=('' 新建配置 追加节点 节点详情 证书配置 出站策略 移除节点 编辑配置 检查续签
+        启动服务 停止服务 重启服务 重载配置 服务状态 实时日志 本地校验 面板预检
+        开启自启 关闭自启 就绪检查 监听端口 备份配置 恢复备份 版本详情 'X25519  '
+        更新程序 指定版本 更新菜单 安装ACME '设置 BBR' 放行端口 安装程序 卸载程序 路由模拟)
+    case ${1:-} in
+        --no-color|--color=never) local V2BX_COLOR=never ;;
+        --color|--color=always) local V2BX_COLOR=always ;;
+        --color=auto) local V2BX_COLOR=auto ;;
+        '') ;;
+        *) echo 'V2bX menu [--color=auto|always|never]' >&2; return 2 ;;
+    esac
+    export V2BX_COLOR
+    menu_style
+    while :; do
+        menu_width
+        if [[ -n $accent && -t 0 && -t 1 && ${TERM:-dumb} != dumb && ${V2BX_CLEAR:-1} != 0 ]]; then
+            printf '\033[H\033[2J'
+        fi
+        menu_heading
+        menu_grid
+        printf '%s 0%s 退出' "$accent" "$reset"
+        ((width < 40)) || printf '    %ss%s 状态   %sl%s 日志   %sc%s 校验' "$accent" "$reset" "$accent" "$reset" "$accent" "$reset"
+        printf '\n%s选择操作%s  ' "$bold" "$reset"
+        read -r choice || return 0
+        case $choice in
+            s|S) choice=13 ;; l|L) choice=14 ;; c|C) choice=15 ;;
+            '') continue ;;
+        esac
+        if [[ $choice =~ ^([1-9]|[12][0-9]|3[0-3])$ ]]; then
+            printf '\n'; menu_item "$choice"; printf '\n'
+        fi
         case $choice in
             0|q|Q) return 0 ;;
             1) wizard new ;; 2) wizard add ;; 3) "$bin" inspect ;; 4) wizard cert ;;
@@ -192,13 +287,13 @@ MENU
             27) update_shell && return 0 ;; 28) "$bin" acme-install ;; 29) bbr ;; 30) open_port ;;
             33) test_route ;;
             31) run_installer ;; 32) uninstall; [[ -x $bin ]] || return 0 ;;
-            *) echo "请填写菜单中的编号。" ;;
+            *) printf '%s请输入 0 到 33 的编号。%s\n' "$warn" "$reset" ;;
         esac
         read -r -p "回车返回菜单  " _ || return 0
     done
 }
 case ${1:-menu} in
-    menu) menu ;;
+    menu) menu "${2:-}" ;;
     install|update) shift; run_installer "$@" ;;
     uninstall) uninstall ;;
     enable|disable) boot "$1" ;;
@@ -212,7 +307,8 @@ case ${1:-menu} in
     restore) restore_config ;;
     update_shell) update_shell ;;
     help|--help|-h)
-        echo "V2bX 交互菜单   generate / add / cert / network / remove / config"
+        echo "V2bX menu [--color=auto|always|never]     V2BX_CLEAR=0 保留屏幕"
+        echo "节点   generate / add / cert / network / remove / config"
         echo "维护   backup / restore / enable / disable / update [版本] / update_shell / uninstall"
         "$bin" --help ;;
     *) exec "$bin" "$@" ;;

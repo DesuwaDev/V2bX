@@ -59,6 +59,9 @@ type options struct {
 	DesuwaOptions                                                                                     json.RawMessage
 }
 type Plan struct {
+	Control      ControlOptions `json:"-"`
+	proxies      map[string]proxyView
+	display      map[string]string
 	remoteClient *http.Client
 	Refresh      time.Duration
 	remote       map[string][]byte

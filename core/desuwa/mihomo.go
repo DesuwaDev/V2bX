@@ -23,7 +23,15 @@ type metaProxy struct {
 	TLS                                                                                  bool
 	ALPN                                                                                 []string
 	Skip                                                                                 bool `yaml:"skip-cert-verify"`
-	UDP                                                                                  bool
+	UDP                                                                                  *bool
+	PacketEncoding                                                                       string `yaml:"packet-encoding"`
+	XUDP                                                                                 bool   `yaml:"xudp"`
+	PacketAddr                                                                           bool   `yaml:"packet-addr"`
+	Congestion                                                                           string `yaml:"congestion-controller"`
+	Early                                                                                bool   `yaml:"reduce-rtt"`
+	Auth                                                                                 string `yaml:"auth-str"`
+	Up, Down, Obfs                                                                       string
+	ObfsPassword                                                                         string `yaml:"obfs-password"`
 	Alter                                                                                int    `yaml:"alterId"`
 	Fingerprint                                                                          string `yaml:"client-fingerprint"`
 	Reality                                                                              *struct {
@@ -40,6 +48,7 @@ type metaProxy struct {
 }
 
 type metaProfile struct {
+	Control   ControlOptions        `yaml:",inline"`
 	Sources   map[string]metaSource `yaml:"proxy-providers"`
 	Listeners metaListeners         `yaml:",inline"`
 	Mode      string
@@ -55,12 +64,13 @@ type metaProfile struct {
 		Default                   string     `yaml:"default-selected"`
 		Proxies                   []string
 		Interval, Tolerance       int
+		DisableUDP                bool `yaml:"disable-udp"`
 	} `yaml:"proxy-groups"`
 	Rules     []string
 	Providers map[string]struct {
-		Type, Behavior, Format, Path, URL string
-		Interval                          int
-		Payload                           []string
+		Type, Behavior, Format, Path, URL, SHA256 string
+		Interval                                  int
+		Payload                                   []string
 	} `yaml:"rule-providers"`
 	Hosts map[string]string
 	DNS   struct {
@@ -87,8 +97,8 @@ func metaTag(name string) string {
 	}
 }
 func (m metaProxy) outbound() (json.RawMessage, error) {
-	if m.Name == "" || metaTag(m.Name) != m.Name || m.Skip || m.UDP {
-		return nil, errors.New("invalid proxy name, insecure TLS or unsupported proxy UDP")
+	if m.Name == "" || metaTag(m.Name) != m.Name || m.Skip {
+		return nil, errors.New("invalid proxy name or insecure TLS")
 	}
 	ty := m.Type
 	if ty == "ss" {
@@ -98,6 +108,62 @@ func (m metaProxy) outbound() (json.RawMessage, error) {
 		ty = "socks"
 	}
 	raw := map[string]any{"type": ty, "tag": m.Name, "server": m.Server, "server_port": m.Port, "username": m.Username, "password": m.Password, "uuid": m.UUID, "flow": m.Flow, "alter_id": m.Alter}
+
+	if m.PacketAddr && m.XUDP || m.PacketAddr && m.PacketEncoding != "" && m.PacketEncoding != "packetaddr" || m.XUDP && m.PacketEncoding != "" && m.PacketEncoding != "xudp" {
+		return nil, errors.New("conflicting packet encodings")
+	}
+	if m.XUDP {
+		m.PacketEncoding = "xudp"
+	}
+	if m.PacketAddr {
+		m.PacketEncoding = "packetaddr"
+	}
+	if m.UDP != nil {
+		if !*m.UDP && m.PacketEncoding != "" {
+			return nil, errors.New("packet encoding requires UDP")
+		}
+		raw["udp"] = *m.UDP
+	}
+	if m.PacketEncoding != "" {
+		raw["packet_encoding"] = m.PacketEncoding
+	}
+	if m.Congestion != "" || m.Early {
+		if ty != "tuic" {
+			return nil, errors.New("TUIC options on non-TUIC proxy")
+		}
+		raw["congestion_control"] = m.Congestion
+		raw["zero_rtt_handshake"] = m.Early
+	}
+	if m.Auth != "" {
+		if ty != "hysteria" || m.Password != "" {
+			return nil, errors.New("auth-str requires Hysteria v1")
+		}
+		raw["auth_str"] = m.Auth
+	}
+	if m.Up != "" || m.Down != "" || m.Obfs != "" || m.ObfsPassword != "" {
+		if ty != "hysteria" && ty != "hysteria2" {
+			return nil, errors.New("unexpected Hysteria options")
+		}
+		for k, v := range map[string]string{"up_mbps": m.Up, "down_mbps": m.Down} {
+			if v == "" {
+				continue
+			}
+			n, e := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(v)), "mbps")))
+			if e != nil || n < 1 || n > 1000000 {
+				return nil, errors.New("invalid Hysteria bandwidth in Mbps")
+			}
+			raw[k] = n
+		}
+		if m.Obfs != "" || m.ObfsPassword != "" {
+			if ty == "hysteria2" {
+				raw["obfs"] = map[string]string{"type": m.Obfs, "password": m.ObfsPassword}
+			} else if m.ObfsPassword == "" {
+				raw["obfs"] = m.Obfs
+			} else {
+				return nil, errors.New("unexpected obfs-password")
+			}
+		}
+	}
 	if ty == "shadowsocks" {
 		raw["method"] = m.Cipher
 	} else if ty == "vmess" {
@@ -291,6 +357,9 @@ func (l *localPolicy) mihomo(p *Plan, path string, data []byte) error {
 	if e := strictYAML(data, &m); e != nil {
 		return e
 	}
+	if m.Control != (ControlOptions{}) {
+		return errors.New("controller requires standalone mode")
+	}
 	a := m.Listeners
 	if a.MixedPort != 0 || a.HTTPPort != 0 || a.SOCKSPort != 0 || a.Bind != "" || a.LAN || len(a.Authentication) != 0 {
 		return errors.New("use a standalone .yaml file for local gateways")
@@ -316,7 +385,7 @@ func (l *localPolicy) applyMeta(p *Plan, path string, m metaProfile) error {
 		if g.Name == "" || g.Name != metaTag(g.Name) || g.Interval < 0 || g.Interval > 86400 {
 			return errMeta
 		}
-		group := service.Group{Tag: g.Name, URL: g.URL, Strategy: g.Strategy, Default: metaTag(g.Default), Tolerance: g.Tolerance, Type: g.Type}
+		group := service.Group{DisableUDP: g.DisableUDP, Tag: g.Name, URL: g.URL, Strategy: g.Strategy, Default: metaTag(g.Default), Tolerance: g.Tolerance, Type: g.Type}
 		if group.Type == "select" {
 			group.Type = "selector"
 		}
@@ -335,7 +404,14 @@ func (l *localPolicy) applyMeta(p *Plan, path string, m metaProfile) error {
 		}
 		s.Outbounds = append(s.Outbounds, raw)
 	}
+	mrsBudget := 8 << 20
+	if len(m.Providers) > 64 {
+		return errMeta
+	}
 	for tag, provider := range m.Providers {
+		if provider.Type != "http" && provider.SHA256 != "" || provider.Type == "inline" && provider.Format == "mrs" {
+			return errMeta
+		}
 		var payload = provider.Payload
 		if provider.Type != "inline" {
 			var blob []byte
@@ -357,7 +433,7 @@ func (l *localPolicy) applyMeta(p *Plan, path string, m metaProfile) error {
 				if provider.Interval < 0 || provider.Interval > 2592000 {
 					return errMeta
 				}
-				set := singSet{URL: provider.URL}
+				set := singSet{URL: provider.URL, Hash: provider.SHA256}
 				if provider.Interval > 0 {
 					set.Interval = (time.Duration(provider.Interval) * time.Second).String()
 				}
@@ -369,6 +445,13 @@ func (l *localPolicy) applyMeta(p *Plan, path string, m metaProfile) error {
 				return e
 			}
 			switch provider.Format {
+			case "mrs":
+				rule, err := l.decodeMRS(blob, provider.Behavior, &mrsBudget)
+				if err != nil {
+					return err
+				}
+				s.Route.Sets = append(s.Route.Sets, singSet{Tag: tag, Type: "inline", Rules: []singRule{rule}})
+				continue
 			case "", "yaml":
 				var doc struct{ Payload []string }
 				if e = strictYAML(blob, &doc); e != nil {
@@ -519,6 +602,10 @@ func (p *Plan) standaloneMeta(path string, data []byte) error {
 	if e := strictYAML(data, &m); e != nil {
 		return e
 	}
+	p.Control = m.Control
+	if err := p.Control.validate(); err != nil {
+		return err
+	}
 	listen := m.Listeners
 	if listen.LAN || len(listen.Authentication) == 0 || len(listen.Authentication) > 65536 {
 		return errInbound
@@ -566,5 +653,5 @@ func (p *Plan) standaloneMeta(path string, data []byte) error {
 		return errInbound
 	}
 	p.remote = nil
-	return nil
+	return p.indexProxies()
 }

@@ -53,3 +53,30 @@ printf '33\n1.1.1.1:443\nfixture.test\n\n\nn\n\n0\n' | /bin/bash "$menu" >/tmp/t
 grep -q 'tcp  direct' /tmp/trace
 echo 'policy trace CLI and menu without a live destination OK'
 echo 'menu, node add/remove, address policy and redaction OK'
+
+for width in 20 25 32 38 39 56 57 80 88 89 120; do
+    printf '0\n' | COLUMNS=$width TERM=xterm /bin/bash "$menu" menu >/tmp/grid
+    if grep -q "$(printf '\033')" /tmp/grid;then exit 1;fi
+    printf 'VIEW %s\n' "$width"
+    cat /tmp/grid
+    printf '\nENDVIEW\n'
+    for id in $(seq 1 33); do
+        grep -Eq "(^|[[:space:]])$id " /tmp/grid || exit 1
+    done
+done
+printf '0\n' | COLUMNS=80 /bin/bash "$menu" menu --color=always >/tmp/color
+grep -q "$(printf '\033')\[1;36m" /tmp/color
+grep -q "$(printf '\033')\[1;31m32" /tmp/color
+printf '0\n'| COLUMNS=80 NO_COLOR=1 /bin/bash "$menu" menu --color >/tmp/plain
+if grep -q "$(printf '\033')" /tmp/plain;then exit 1;fi
+printf 'c\n\nq\n'|/bin/bash "$menu" >/tmp/key
+grep -q 'configuration OK' /tmp/key
+if grep -q "$V2BX_TOKEN" /tmp/color;then exit 1;fi
+# A real pseudo terminal exercises automatic color and actual stty width.
+printf '0\n' | TERM=xterm-256color /pty-script -q -e -c 'stty rows 24 cols 80; /bin/bash /usr/bin/V2bX menu' /dev/null >/tmp/tty
+grep -q "$(printf '\033')\[1;36m" /tmp/tty
+grep -q "$(printf '\033')\[1;31m32" /tmp/tty
+grep -q '节点配置.*服务管理.*状态诊断' /tmp/tty
+printf '0\n' | TERM=xterm-256color /pty-script -q -e -c 'stty rows 40 cols 32; /bin/bash /usr/bin/V2bX menu --no-color' /dev/null >/tmp/ttyplain
+if grep -q "$(printf '\033')\|节点配置.*服务管理" /tmp/ttyplain;then exit 1;fi
+echo 'compact menu, PTY sizing, shortcuts, color and plain output OK'

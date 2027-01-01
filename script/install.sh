@@ -22,6 +22,11 @@ green='\033[0;32m'
 yellow='\033[0;33m'
 plain='\033[0m'
 
+if [[ -n ${NO_COLOR:-} || ${V2BX_COLOR:-auto} =~ ^(never|0|off)$ ]] ||
+    { [[ ! -t 1 || ${TERM:-dumb} == dumb ]] && [[ ! ${V2BX_COLOR:-auto} =~ ^(always|1|on)$ ]]; }; then
+    red= green= yellow= plain=
+fi
+
 fail() {
     echo -e "${red}错误：${plain}$*" >&2
     exit 1

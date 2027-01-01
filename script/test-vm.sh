@@ -17,7 +17,9 @@ vm() {
 case "${1:-}" in
     wizard)
         vm 360 45 "$p/wizard-guest.sh" "$out/node:pkg/V2bX" "$p/deploy.sh:pkg/deploy.sh" "$p/V2bX.sh:pkg/V2bX.sh" \
-            "$repo/example/config.json:pkg/config.json" /bin/bash:bin/bash "${runtime[@]}" "$lib/libtinfo.so.6:lib/x86_64-linux-gnu/libtinfo.so.6" ;;
+            "$repo/example/config.json:pkg/config.json" /bin/bash:bin/bash /usr/bin/script:pty-script "${runtime[@]}" "$lib/libtinfo.so.6:lib/x86_64-linux-gnu/libtinfo.so.6" ;;
+    mrs)
+        vm 640 60 "$p/mrs-guest.sh" "${INTEROP_DIR:-$HOME/.cache/desuwa-interop}/test-sing-box:sb" "$out/unit:unit" "$out/node:node" "${INTEROP_DIR:-$HOME/.cache/desuwa-interop}/test-mihomo:mh" ;;
     unit)
         vm 640 290 "$p/desuwa-guest.sh" "$out/unit:unit" "$out/node:v2bx" "$out/race:race" "${runtime[@]}" \
             "$p/initconfig.sh:initconfig.sh" "$repo/example/geoip.dat:geoip.dat" "$repo/example/geosite.dat:geosite.dat" \
@@ -77,5 +79,5 @@ case "${1:-}" in
             "$p/V2bX.service:etc/systemd/system/V2bX.service" examples/loopback.json:valid.json bin/isolated-vm/unified/loopcheck:loopcheck ;;
     v2bx|v2bx-audit)
         V2BX_EXECUTABLE="$out/node" V2BX_XBOARD_SOURCE="${XBOARD:?provide a clean XBoard checkout}" bash scripts/vm/tasks.sh "$1" ;;
-    *) echo "expected wizard, upgrade, normal, memory, pressure, burst, unit, pair, pair-load, alpine, lxc, mapped, lxc29, soak, soak29, archive, systemd, v2bx or v2bx-audit" >&2; exit 2 ;;
+    *) echo "expected wizard, mrs, upgrade, normal, memory, pressure, burst, unit, pair, pair-load, alpine, lxc, mapped, lxc29, soak, soak29, archive, systemd, v2bx or v2bx-audit" >&2; exit 2 ;;
 esac
