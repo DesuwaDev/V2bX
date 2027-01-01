@@ -2,10 +2,10 @@ package cmd
 
 import (
 	"errors"
-	"fmt"
 	"github.com/spf13/cobra"
 	"os"
 	"os/exec"
+	"syscall"
 )
 
 func runTool(name string, args ...string) error {
@@ -18,11 +18,12 @@ func runTool(name string, args ...string) error {
 	}
 	c := exec.Command(name, args...)
 	c.Env = append(os.Environ(), "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
-	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := c.Run(); err != nil {
-		return fmt.Errorf("%s: %w", name, err)
+	if c.Err != nil {
+		return c.Err
 	}
-	return nil
+	// This is the CLI's final action. Replace it so a full Go process
+	// does not remain resident during start, readiness and upgrades.
+	return syscall.Exec(c.Path, c.Args, c.Environ())
 }
 
 func serviceAction(action string) error {

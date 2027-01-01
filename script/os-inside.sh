@@ -120,6 +120,8 @@ if test -e /soak; then
     LOOPCHECK_SECONDS=90 /loopcheck "$pid" 16 >/tmp/long 2>&1 &
     long=$!
     sleep 1
+    if test -r /sys/fs/cgroup/memory.max; then echo "memory controller visible"; else echo "no memory.max at cgroup root"; fi
+    grep 'memory_limit_bytes=' /var/log/V2bX.log | tail -1
     before=$(ls "/proc/$pid/fd" | wc -l)
     cycles=0
     for i in $(seq 1 24); do

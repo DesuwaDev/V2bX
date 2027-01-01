@@ -53,7 +53,7 @@ if test -x /lxc-start; then
     /lxc-start -n desuwa -P /tmp/containers -F -l info -o /tmp/lxc.log || { tail -20 /tmp/lxc.log; tail -35 "$root/result"; exit 1; }
     if test -f /tiny; then
         wait "$observer"
-        grep 'oom 0' /tmp/lxc.peak
+        grep 'oom 0' /tmp/lxc.peak || { cat /tmp/lxc.peak; tail -32 "$root/result"; exit 1; }
     fi
     echo 'nested LXC stopped'
 else
