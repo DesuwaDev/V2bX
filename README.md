@@ -56,9 +56,23 @@ unzip -p "$archive" deploy.sh >deploy.sh && sh ./deploy.sh --zip "$archive"
 升级前保留旧程序、配置、证书和状态目录。先在隔离节点核对旧配置的实际行为。配置名称兼容不保证第三方内核的任意 JSON、YAML、插件或任意传输组合可用。
 
 - 兼容旧的平铺字段及 `ApiConfig`、`Options`、`SingOptions`、`XrayOptions`。支持本地 Include、部分本地 DNS 和拦截规则、Hysteria2 的部分 QUIC 窗口及 ACL。
-- 旧版 sing 的 `OriginalPath` 支持默认直连出站的 `domain_resolver.server` 与 `domain_resolver.fallback`。两者使用 `dns.servers` 中不同的标签，优先查询主服务器，失败或没有可用结果时按顺序查询备用服务器。只指定主服务器时仅使用该服务器。未指定时沿用 DNS 列表顺序。面板下发的 DNS 计划仍优先于本地计划。
 - 旧版任意入站、复杂条件出站、入站协议回落（`EnableFallback`）、独立 IP 记录器、内置 NTP、关闭 IV 校验和部分 Hysteria2 解析器或伪装配置仍有迁移限制。遇到未支持的配置时，先核对规则和运行要求，不要直接删除限制项绕过检查。
 - 单项测试通过不能替代公网、多日负载、原生 ARM 和实际宿主策略下的验收。小内存节点还应监测 `memory.events`、文件描述符、连接上限和存储空间。向服务进程发送 USR1 可查看各节点会话、流、拒绝数量及内存软上限。
+
+### sing-box 节点配置兼容范围
+
+`OriginalPath` 读取本地 JSON 或带注释的 JSON。支持 `sing`、`sb`、`singbox` 和 `sing-box`。新旧写法可在同一文件中使用。升级前应分别运行本地和面板检查。两者都不会开启业务端口。
+
+| 项目 | 接入范围 |
+| --- | --- |
+| DNS | 旧版 `address`、新版 `type/server/server_port`、本机解析、UDP、TCP、TLS、HTTPS、QUIC、H3，支持 DoH 路径、TLS 校验名称、解析超时和禁用缓存 |
+| 解析顺序 | 直连出站的 `domain_resolver` 可写标签或对象，优先于 `route.default_domain_resolver`。未指定时取 `dns.final`，仍为空则用首个服务器。保留 V2bX 的 `fallback` 扩展，主服务器失败或没有可用结果时查询指定的备用服务器。面板下发 DNS 时优先采用面板计划 |
+| DNS 分流 | 旧版 `server` 和新版 `action: route` 或 `reject`，按域名、后缀、关键词、正则顺序匹配。支持旧版 `address_resolver` 和新版 `domain_resolver` 指向单层、独立的引导服务器。上游域名在实际查询时解析，证书校验保持开启 |
+| 路由 | 支持旧式直连和拦截出站、新式 `route` 和 `reject`、`route.final`、`logical` 的 `and/or`、`invert`，含源地址、目的地址、IP 版本、域名、网络、端口与端口范围。保留规则顺序，直接拒绝优先于另一套策略的放行。面板与本地同时选择不同代理时拒绝连接 |
+| 规则集 | `inline` 或 `local` 的 JSON 源规则集，相对路径按 OriginalPath 所在目录解析，文件加入重载监视。旧 `geoip` 和 `geosite` 标签可用同目录的对应 .dat 数据或本地 `route_sets`。同名冲突会被拒绝 |
+| 代理出站 | 可使用内核支持的 TCP 代理出站和传输组合。路由选中不支持 UDP 的代理时拒绝该数据报。出站 `tcp_fast_open` 只设置外拨套接字。支持位于前部的无条件 `resolve` 和配合协议拦截的 `sniff` |
+
+此兼容层针对 V2bX 节点的 DNS、路由和出站。独立入站、TUN、FakeIP、DNS 劫持、远程或二进制规则集、不同直连分支各自指定解析器、任意嗅探改写和外部插件仍受限制。日志由 V2bX 管理，`experimental.cache_file` 不启用独立的 sing-box 缓存文件。内核最多编译 16 个 DNS 端点（含分流和备用）、256 条顶层路由、8 层逻辑规则。不要删除安全规则绕过升级预检。
 
 ## 并发和内存
 

@@ -14,6 +14,11 @@ type localPolicy struct {
 	family   string
 	resolver *legacyResolver
 	servers  []string
+	plan     singDNSPlan
+	groups   service.RouteSets
+	custom   []singRule
+	hops     []json.RawMessage
+	fastOpen bool
 }
 
 func (l *localPolicy) strategy(v string) error {
@@ -50,7 +55,7 @@ func (p *Plan) policy(n *service.Node, c *profile, o options) error {
 			if e != nil {
 				return e
 			}
-			if e = l.sing(data); e != nil {
+			if e = l.singFile(p, c.OriginalPath, data); e != nil {
 				return fmt.Errorf("OriginalPath: %w", e)
 			}
 		}
@@ -98,18 +103,33 @@ func (p *Plan) policy(n *service.Node, c *profile, o options) error {
 		return e
 	}
 	n.DomainStrategy = l.family
+	n.DialFastOpen = l.fastOpen
+	if len(l.groups) > 0 {
+		n.Sets = l.groups
+	}
 	var records []any
 	if len(l.blocks) > 0 {
 		records = append(records, map[string]any{"action": "block", "match": l.blocks})
 	}
 	if l.dns == "" && len(l.servers) != 0 {
-		l.dns = l.singPlan()
+		var e error
+		l.dns, e = l.singPlan()
+		if e != nil {
+			return e
+		}
 	}
 	if l.dns != "" {
 		records = append(records, map[string]any{"action": "dns", "match": []string{"main", l.dns}})
 	}
-	if len(records) > 0 {
-		b, e := json.Marshal(map[string]any{"routes": records})
+	if len(records) > 0 || len(l.custom) > 0 {
+		policy := map[string]any{"routes": records}
+		if len(l.custom) > 0 {
+			policy["custom_routes"] = l.custom
+		}
+		if len(l.hops) > 0 {
+			policy["custom_outbounds"] = l.hops
+		}
+		b, e := json.Marshal(policy)
 		if e != nil {
 			return e
 		}
