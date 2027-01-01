@@ -59,6 +59,31 @@ func TestProfiles(t *testing.T) {
 	}
 }
 
+func TestConcurrencyInheritAndReset(t *testing.T) {
+	p, err := Load(fixture(t, t.TempDir(), "config", `{
+	  "max_total_sessions":12800, "max_total_streams":19200, "max_total_udp_streams":3200,
+	  "Cores":[{"Type":"desuwa","DesuwaOptions":{"max_sessions":750,"max_streams":900,"max_udp_streams":128}}],
+	  "Nodes":[
+	    {"NodeID":1,"NodeType":"vless","ApiKey":"local"},
+	    {"NodeID":2,"NodeType":"vless","ApiKey":"local","DesuwaOptions":{"max_sessions":0,"max_streams":0,"max_udp_streams":0},"LimitConfig":{"ConnLimit":7}}
+	  ]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := p.File
+	if len(f.Nodes) != 2 || f.MaxTotalSessions != 12800 || f.MaxTotalStreams != 19200 || f.MaxTotalUDP != 3200 {
+		t.Fatal("lost global limits")
+	}
+	a, b := f.Nodes[0], f.Nodes[1]
+	if a.MaxSessions != 750 || a.MaxStreams != 900 || a.MaxUDP != 128 {
+		t.Fatal("profile caps lost")
+	}
+	if b.MaxSessions != 0 || b.MaxStreams != 0 || b.MaxUDP != 0 || b.Panel.Link.Streams != 7 {
+		t.Fatal("automatic mode must preserve the user cap")
+	}
+}
+
 func TestImplicitProfile(t *testing.T) {
 	p, e := Load(fixture(t, t.TempDir(), "config", `{"Cores":[{"Type":"sing","DesuwaOptions":{"idle_seconds":83}},{"Type":"xray","DesuwaOptions":{"idle_seconds":74}}],"Nodes":[{"ApiKey":"local","NodeID":1,"NodeType":"anytls"},{"ApiKey":"local","NodeID":2,"NodeType":"vmess"}]}`))
 	if e != nil {
