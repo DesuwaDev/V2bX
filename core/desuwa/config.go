@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/DesuwaDev/Desuwa-Core/service"
 	"github.com/InazumaV/V2bX/api/panel"
@@ -57,11 +59,16 @@ type options struct {
 	DesuwaOptions                                                                                     json.RawMessage
 }
 type Plan struct {
-	geo   map[string]matcher
-	File  service.File
-	Log   conf.LogConfig
-	Paths []string
-	certs []conf.CertConfig
+	remoteClient *http.Client
+	Refresh      time.Duration
+	remote       map[string][]byte
+	deadline     time.Time
+	received     int
+	geo          map[string]matcher
+	File         service.File
+	Log          conf.LogConfig
+	Paths        []string
+	certs        []conf.CertConfig
 }
 
 func (p *Plan) read(path string) ([]byte, error) {
@@ -110,6 +117,8 @@ func enabled(v *bool, def bool) bool {
 }
 func kind(s string) string {
 	switch v := strings.ToLower(strings.TrimSpace(s)); v {
+	case "clash", "clash.meta":
+		return "mihomo"
 	case "sb", "sing-box", "singbox":
 		return "sing"
 	case "hy2", "hysteria-2":
@@ -136,8 +145,21 @@ func Load(path string) (*Plan, error) {
 	if e != nil {
 		return nil, e
 	}
+	if ext := strings.ToLower(filepath.Ext(path)); ext == ".yaml" || ext == ".yml" {
+		if e = p.standaloneMeta(path, data); e != nil {
+			return nil, e
+		}
+		return p, nil
+	}
 	var doc document
 	if e = decode(data, &doc, true); e != nil {
+		var probe struct{ Inbounds json.RawMessage }
+		if decode(data, &probe, false) == nil && len(probe.Inbounds) > 0 {
+			if err := p.standalone(path, data); err != nil {
+				return nil, err
+			}
+			return p, nil
+		}
 		return nil, e
 	}
 	p.Log = doc.Log
@@ -150,7 +172,7 @@ func Load(path string) (*Plan, error) {
 		c := &doc.Cores[i]
 		c.Type = kind(c.Type)
 		switch c.Type {
-		case "sing", "xray", "hysteria2", "desuwa":
+		case "sing", "mihomo", "xray", "hysteria2", "desuwa":
 		default:
 			return nil, fmt.Errorf("Cores[%d]: unknown type", i)
 		}
@@ -169,6 +191,7 @@ func Load(path string) (*Plan, error) {
 		}
 		p.File.Nodes = append(p.File.Nodes, n)
 	}
+	p.remote = nil
 	return p, nil
 }
 func (p *Plan) node(b []byte, named map[string]*profile, cores []profile) (service.Node, error) {
@@ -298,7 +321,7 @@ func (p *Plan) node(b []byte, named map[string]*profile, cores []profile) (servi
 		}
 	}
 	switch opt.Core {
-	case "", "sing", "xray", "hysteria2", "desuwa":
+	case "", "sing", "mihomo", "xray", "hysteria2", "desuwa":
 	default:
 		return n, errors.New("unknown Core")
 	}

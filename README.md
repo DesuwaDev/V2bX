@@ -76,7 +76,7 @@ unzip -p "$archive" deploy.sh >deploy.sh && sh ./deploy.sh --zip "$archive"
 升级前保留旧程序、配置、证书和状态目录。先在隔离节点核对旧配置的实际行为。配置名称兼容不保证第三方内核的任意 JSON、YAML、插件或任意传输组合可用。
 
 - 兼容旧的平铺字段及 `ApiConfig`、`Options`、`SingOptions`、`XrayOptions`。支持本地 Include、部分本地 DNS 和拦截规则、Hysteria2 的部分 QUIC 窗口及 ACL。
-- 旧版任意入站、复杂条件出站、入站协议回落（`EnableFallback`）、独立 IP 记录器、内置 NTP、关闭 IV 校验和部分 Hysteria2 解析器或伪装配置仍有迁移限制。遇到未支持的配置时，先核对规则和运行要求，不要直接删除限制项绕过检查。
+- 部分第三方入站和出站组合、入站协议回落（`EnableFallback`）、独立 IP 记录器、内置 NTP、关闭 IV 校验和部分 Hysteria2 解析器或伪装配置仍有迁移限制。遇到未支持的配置时，先核对规则和运行要求，不要直接删除限制项绕过检查。
 - 单项测试通过不能替代公网、多日负载、原生 ARM 和实际宿主策略下的验收。小内存节点还应监测 `memory.events`、文件描述符、连接上限和存储空间。向服务进程发送 USR1 可查看各节点会话、流、拒绝数量及内存软上限。
 
 ### sing-box 节点配置兼容范围
@@ -89,10 +89,49 @@ unzip -p "$archive" deploy.sh >deploy.sh && sh ./deploy.sh --zip "$archive"
 | 解析顺序 | 直连出站的 `domain_resolver` 可写标签或对象，优先于 `route.default_domain_resolver`。未指定时取 `dns.final`，仍为空则用首个服务器。保留 V2bX 的 `fallback` 扩展，主服务器失败或没有可用结果时查询指定的备用服务器。面板下发 DNS 时优先采用面板计划 |
 | DNS 分流 | 旧版 `server` 和新版 `action: route` 或 `reject`，按域名、后缀、关键词、正则顺序匹配。支持旧版 `address_resolver` 和新版 `domain_resolver` 指向单层、独立的引导服务器。上游域名在实际查询时解析，证书校验保持开启 |
 | 路由 | 支持旧式直连和拦截出站、新式 `route` 和 `reject`、`route.final`、`logical` 的 `and/or`、`invert`，含源地址、目的地址、IP 版本、域名、网络、端口与端口范围。保留规则顺序，直接拒绝优先于另一套策略的放行。面板与本地同时选择不同代理时拒绝连接 |
-| 规则集 | `inline` 或 `local` 的 JSON 源规则集，相对路径按 OriginalPath 所在目录解析，文件加入重载监视。旧 `geoip` 和 `geosite` 标签可用同目录的对应 .dat 数据或本地 `route_sets`。同名冲突会被拒绝 |
-| 代理出站 | 可使用内核支持的 TCP 代理出站和传输组合。路由选中不支持 UDP 的代理时拒绝该数据报。出站 `tcp_fast_open` 只设置外拨套接字。支持位于前部的无条件 `resolve` 和配合协议拦截的 `sniff` |
+| 规则集 | `inline` JSON 以及 `local` 或 `remote` 的 JSON 和 SRS 规则集，相对路径按 OriginalPath 所在目录解析，文件加入重载监视。旧 `geoip` 和 `geosite` 标签可用同目录的对应 .dat 数据或本地 `route_sets`。同名冲突会被拒绝 |
+| 代理出站 | 支持 HTTP CONNECT、SOCKS5 CONNECT 以及其他内核支持的 TCP 代理出站和传输组合。路由选中不支持 UDP 的代理时拒绝该数据报。出站 `tcp_fast_open` 只设置外拨套接字。支持位于前部的无条件 `resolve` 和配合协议拦截的 `sniff` |
 
-此兼容层针对 V2bX 节点的 DNS、路由和出站。独立入站、TUN、FakeIP、DNS 劫持、远程或二进制规则集、不同直连分支各自指定解析器、任意嗅探改写和外部插件仍受限制。日志由 V2bX 管理，`experimental.cache_file` 不启用独立的 sing-box 缓存文件。内核最多编译 16 个 DNS 端点（含分流和备用）、256 条顶层路由、8 层逻辑规则。不要删除安全规则绕过升级预检。
+### 新增的配置与路由诊断
+
+菜单第 33 项或 `V2bX trace` 可检查节点的地址和路由判定。将给定的 IP 当作域名的一个解析结果。命令不会连接该目标，不签发证书，也不启动监听。带 `--panel` 时读取面板快照，配置的远程规则集也会下载。源地址规则请同时提供 `--source`。
+
+```sh
+V2bX trace --target 1.1.1.1:443 --domain example.org --source 192.0.2.2:50000
+V2bX trace --target '[2606:4700:4700::1111]:443' --domain example.org --panel
+V2bX trace --target 1.1.1.1:53 --network udp
+```
+
+每个节点返回 direct、proxy、reject 或 hijack-dns。此检查不能判断实时 DNS、用户专属链路、协议内容识别、目标连通性或整条代理链是否可用。只选 ipv4_only 时，带域名的 IPv6 解析结果会被滤掉。直接输入 IPv6 地址适用独立的目标 IP 规则。
+
+| 入口 | 可用范围 |
+| --- | --- |
+| 保留 XBoard | `Cores[].Type` 选择 `sing`、`sb`、`sing-box` 或 `mihomo`、`clash.meta`，`OriginalPath` 指向对应的 JSON 或 YAML 节点策略。面板节点由 XBoard 授权，策略文件禁止暗中追加监听器 |
+| 独立 JSON | `V2bX check -c standalone.json` 支持顶层 sing-box `inbounds`，支持含凭据的 mixed、socks、http、naive、VLESS、VMess、Trojan、AnyTLS、Shadowsocks、Hysteria 两代、TUIC。支持证书文件和部分传输。按协议提供 UUID、密码或用户名和密码。沿用内核凭据强度和 TLS 要求 |
+| 独立 YAML | 以 `.yaml` 或 `.yml` 结尾。支持回环地址的 mixed-port、port、socks-port，必须配置 authentication。先 check，再用 `V2bX server -c 文件名` 启动。独立文件不走 XBoard 上报 |
+| Mihomo 规则 | rule 模式，域名、后缀、关键词、正则、IP-CIDR、源 CIDR、源和目标端口、NETWORK、GEOSITE、GEOIP、RULE-SET、AND、OR、NOT、MATCH。支持 inline、file、HTTPS 的 domain、ipcidr、classical 提供器，支持文本和 YAML |
+| Mihomo DNS | hosts、nameserver、nameserver-policy、顺序备用服务器、fake-ip 和常见的过滤模式。备用仅在主查询失败或无可用地址时使用。没有模拟并发查询及地理筛选 |
+| TCP 代理组 | selector 或 select 选择默认成员，urltest 或 url-test 在使用时按间隔发送 HEAD，fallback 按序切换，load-balance 轮询或按目标散列。建议显式配置自有 URL，默认探测 www.gstatic.com。选择切换通过改配置热重载完成 |
+| 额外保护 | 检查循环、未知成员和过深嵌套。组外不会自动直连。路由代理不支持的 UDP 会被拒绝，独立的 SOCKS5 UDP 和面板链式 UDP 路径不受影响 |
+
+独立 YAML 的最小示例。把示例密码换成自己的随机长密码，配置文件权限设为 0600。
+
+```yaml
+mixed-port: 7890
+authentication:
+  - "operator:change-this-random-password"
+rules:
+  - DOMAIN-SUFFIX,blocked.example,REJECT
+  - MATCH,DIRECT
+```
+
+### 解析器与规则集
+
+- 多个直连出站可分别选择解析器。分支支持解析前可知的域名、网络、端口和来源条件。依赖尚未解析的目的 IP 的分支会拒绝加载。面板指定 DNS 时优先使用面板计划。
+- 现代 `hijack-dns` 或旧 `dns` 出站需放在转发规则之前，由 `port: 53` 或 `protocol: dns` 指定。只接管已认证会话的 TCP/UDP 53 端口，处理 A、AAAA，其他类型返回 NOTIMP。不会修改宿主 DNS 或开放递归解析端口。
+- 兼容旧 `dns.fakeip` 和新 `type: fakeip` 的主要配置。FakeIP 放在首条 A/AAAA 查询规则或作为 final。真实解析使用常规 DNS。仅允许 198.18.0.0/15 内的范围和 IPv6 ULA。每个地址族最多 1024 条记录，租期 5 分钟，池满返回失败。相同网段热重载保留映射。重启后须重新查询。
+- 规则集支持本地和 HTTPS 远程 JSON 源文件以及 SRS 1 至 5 的域名、IP、网络、端口和逻辑字段。SRS 中的设备、应用等未支持字段会被拒绝。URL 仅来自本地配置，禁止重定向，可指定 `sha256`。单个下载上限 2 MiB，单个 SRS 解压上限 4 MiB。多个远程源按最短 `update_interval` 刷新整个计划，默认 24h。刷新失败保留旧计划并重试。
+- 仍不支持任意 TUN 或透明代理接管、按应用和进程分流、所有端点协议、Clash 控制器、任意嗅探改写、全部插件和所有平台专属功能。使用前请检查具体配置。内核每份 DNS 计划最多 16 个端点，每组最多 64 个成员，urltest 最多 16 个，顶层最多 256 条路由，逻辑规则最多 8 层。
 
 ## 并发和内存
 

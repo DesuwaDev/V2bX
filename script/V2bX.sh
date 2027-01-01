@@ -137,6 +137,17 @@ open_port() {
         echo "未检测到运行中的 ufw 或 firewalld。请核对宿主机和云防火墙。"; return 1
     fi
 }
+test_route() {
+    local target host net src
+    local args=()
+    read -r -p "目标 IP:端口，IPv6 带方括号  " target || return 1
+    [[ -n $target ]] || return 0
+    read -r -p "原域名，直连 IP 留空  " host || return 1
+    read -r -p "网络 tcp / udp，默认 tcp  " net || return 1
+    read -r -p "来源 IP:端口，可留空  " src || return 1
+    yes_no "拉取 XBoard 最新策略并合并检查？" && args+=(--panel)
+    "$bin" trace --target "$target" --domain "$host" --network "${net:-tcp}" --source "$src" "${args[@]}"
+}
 menu() {
     local v state auto choice tag
     while :; do
@@ -163,6 +174,7 @@ menu() {
    21  备份配置   22  恢复备份   23  版本详情   24  X25519
    25  更新程序   26  指定版本   27  更新菜单   28  安装 ACME
    29  BBR 设置   30  放行端口   31  安装程序   32  卸载程序
+   33  模拟路由判定（不连接目标）
 
     0  退出
 MENU
@@ -178,6 +190,7 @@ MENU
             21) backup ;; 22) restore_config ;; 23) "$bin" version ;; 24) "$bin" x25519 ;;
             25) run_installer ;; 26) read -r -p "指定版本号  " tag && [[ -n $tag ]] && run_installer "$tag" ;;
             27) update_shell && return 0 ;; 28) "$bin" acme-install ;; 29) bbr ;; 30) open_port ;;
+            33) test_route ;;
             31) run_installer ;; 32) uninstall; [[ -x $bin ]] || return 0 ;;
             *) echo "请填写菜单中的编号。" ;;
         esac

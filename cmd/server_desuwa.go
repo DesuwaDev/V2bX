@@ -100,6 +100,15 @@ func integrated(ctx context.Context, path, controlDir string, check, online, wat
 		defer poll.Stop()
 		changes = poll.C
 	}
+	refresh := time.NewTimer(time.Hour)
+	defer refresh.Stop()
+	schedule := func() {
+		refresh.Stop()
+		if plan.Refresh != 0 {
+			refresh.Reset(plan.Refresh)
+		}
+	}
+	schedule()
 	seen := desuwa.Stamp(plan.Paths)
 	var retryAt time.Time
 	var retryDelay time.Duration
@@ -119,6 +128,7 @@ func integrated(ctx context.Context, path, controlDir string, check, online, wat
 			return false
 		}
 		plan = next
+		schedule()
 		seen = desuwa.Stamp(plan.Paths)
 		retryDelay = 0
 		retryAt = time.Time{}
@@ -141,6 +151,11 @@ func integrated(ctx context.Context, path, controlDir string, check, online, wat
 		case <-daily.C:
 			if e := plan.Certificates(ctx); e != nil {
 				log.Printf("certificate renewal: %v", e)
+			}
+			continue
+		case <-refresh.C:
+			if !update(ctx) {
+				refresh.Reset(time.Minute)
 			}
 			continue
 		case <-changes:

@@ -47,4 +47,9 @@ if "$bin" inspect|grep -q "$V2BX_TOKEN";then exit 1;fi
 printf '3\n\n15\n\n0\n'|/bin/bash "$menu" >/tmp/menu
 grep -q 'ipv4_only' /tmp/menu
 grep -q 'configuration OK' /tmp/menu
+"$bin" trace --target '[2606:4700:4700::1111]:443' | grep -q 'tcp  reject'
+"$bin" trace --target 1.1.1.1:443 --domain fixture.test | grep -q 'tcp  direct'
+printf '33\n1.1.1.1:443\nfixture.test\n\n\nn\n\n0\n' | /bin/bash "$menu" >/tmp/trace
+grep -q 'tcp  direct' /tmp/trace
+echo 'policy trace CLI and menu without a live destination OK'
 echo 'menu, node add/remove, address policy and redaction OK'

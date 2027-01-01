@@ -9,6 +9,8 @@ import (
 )
 
 type localPolicy struct {
+	capture  *service.DNSCapture
+	branches []string
 	blocks   []string
 	dns      string
 	family   string
@@ -55,7 +57,11 @@ func (p *Plan) policy(n *service.Node, c *profile, o options) error {
 			if e != nil {
 				return e
 			}
-			if e = l.singFile(p, c.OriginalPath, data); e != nil {
+			load := l.singFile
+			if c.Type == "mihomo" {
+				load = l.mihomo
+			}
+			if e = load(p, c.OriginalPath, data); e != nil {
 				return fmt.Errorf("OriginalPath: %w", e)
 			}
 		}
@@ -113,7 +119,20 @@ func (p *Plan) policy(n *service.Node, c *profile, o options) error {
 	default:
 		return errors.New("OutboundFamily must be auto, ipv4 or ipv6")
 	}
+	return l.apply(n)
+}
+func (l *localPolicy) apply(n *service.Node) error {
 	n.DomainStrategy = l.family
+	if l.capture != nil {
+		if n.DNSCapture != nil {
+			return errors.New("conflicting DNS capture options")
+		}
+		n.DNSCapture = l.capture
+	}
+	if len(l.branches) > 0 && l.dns != "" {
+		return errors.New("DnsConfigPath conflicts with per-route DNS")
+	}
+	n.ResolverPlans = l.branches
 	n.DialFastOpen = l.fastOpen
 	if len(l.groups) > 0 {
 		n.Sets = l.groups
@@ -144,7 +163,11 @@ func (p *Plan) policy(n *service.Node, c *profile, o options) error {
 		if e != nil {
 			return e
 		}
-		n.Panel.Link.Rules = b
+		if n.Panel == nil {
+			n.LocalPolicy = b
+		} else {
+			n.Panel.Link.Rules = b
+		}
 	}
 	return nil
 }

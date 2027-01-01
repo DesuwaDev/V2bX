@@ -5,6 +5,7 @@ go 1.27.0
 require (
 	github.com/DesuwaDev/Desuwa-Core v0.0.0
 	github.com/beevik/ntp v1.4.4-0.20240716062501-06ef196b89ec
+	github.com/sagernet/sing v0.9.7-0.20261230095658-58e6c43ce4bb
 	github.com/sirupsen/logrus v1.9.4
 	github.com/spf13/cobra v1.9.1
 	golang.org/x/crypto v0.55.0
@@ -46,7 +47,6 @@ require (
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/rogpeppe/go-internal v1.10.0 // indirect
 	github.com/sagernet/quic-go v0.61.0-sing-box-mod.16 // indirect
-	github.com/sagernet/sing v0.9.7-0.20261230095658-58e6c43ce4bb // indirect
 	github.com/sagernet/sing-mux v0.3.10-0.20261230102415-5a3948a84c7e // indirect
 	github.com/sagernet/sing-quic v0.7.2-0.20261230081637-f9ebbd469c9a // indirect
 	github.com/sagernet/sing-shadowsocks v0.2.9-0.20261222105445-c2a6315dad87 // indirect

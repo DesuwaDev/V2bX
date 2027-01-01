@@ -15,6 +15,7 @@ import (
 // Preserve the original grouping. Combining a port, network and domain
 // into a flat list of block strings would turn AND into OR.
 type singRule struct {
+	ResolverID int `json:"resolver_id,omitempty"`
 	singDomains
 	Type          string           `json:"type,omitempty"`
 	Mode          string           `json:"mode,omitempty"`
@@ -43,6 +44,9 @@ type singRule struct {
 	Timeout       string           `json:"timeout,omitempty"`
 }
 type singSet struct {
+	URL                     string `json:"url,omitempty"`
+	Hash                    string `json:"sha256,omitempty"`
+	Interval                string `json:"update_interval,omitempty"`
 	Type, Tag, Format, Path string
 	Rules                   []singRule
 }
@@ -84,13 +88,16 @@ func (r singRule) all() bool {
 	return r.anyDest() && (len(r.Network) == 0 || len(r.Network) == 2 && (r.Network[0] == "tcp" && r.Network[1] == "udp" || r.Network[0] == "udp" && r.Network[1] == "tcp"))
 }
 
-func readSingSets(p *Plan, path string, sets []singSet) (map[string][]singRule, error) {
+func (l *localPolicy) readSingSets(p *Plan, path string, sets []singSet) (map[string][]singRule, error) {
 	out := map[string][]singRule{}
 	if len(sets) > 64 {
 		return nil, errors.New("too many rule sets")
 	}
-	size := 0
+	size, budget := 0, 8<<20
 	for _, set := range sets {
+		if set.Type != "remote" && (set.URL != "" || set.Interval != "" || set.Hash != "") {
+			return nil, errRemote
+		}
 		if set.Tag == "" || out[set.Tag] != nil {
 			return nil, errors.New("empty or duplicate rule-set tag")
 		}
@@ -99,21 +106,45 @@ func readSingSets(p *Plan, path string, sets []singSet) (map[string][]singRule, 
 			if set.Path != "" || set.Format != "" {
 				return nil, errors.New("inline rule set requires rules")
 			}
-		case "local":
-			if set.Path == "" || len(set.Rules) > 0 || set.Format != "source" && !(set.Format == "" && filepath.Ext(set.Path) == ".json") {
-				return nil, errors.New("local rule set requires JSON source")
+		case "local", "remote":
+			if len(set.Rules) > 0 {
+				return nil, errors.New("external set cannot specify inline rules")
 			}
-			file := set.Path
-			if !filepath.IsAbs(file) {
-				file = filepath.Join(filepath.Dir(path), file)
+			var data []byte
+			var ext string
+			var e error
+			if set.Type == "remote" {
+				if set.Path != "" {
+					return nil, errRemote
+				}
+				data, ext, e = p.remoteSet(set)
+			} else {
+				if set.Path == "" {
+					return nil, errors.New("missing rule set path")
+				}
+				file := set.Path
+				if !filepath.IsAbs(file) {
+					file = filepath.Join(filepath.Dir(path), file)
+				}
+				data, e = p.read(file)
+				ext = filepath.Ext(file)
 			}
-			data, e := p.read(file)
 			if e != nil {
 				return nil, e
 			}
 			size += len(data)
 			if size > 8<<20 {
 				return nil, errors.New("rule-set input too large")
+			}
+			if set.Format == "binary" || set.Format == "" && ext == ".srs" {
+				set.Rules, e = l.binaryRules(data, &budget)
+				if e != nil {
+					return nil, e
+				}
+				break
+			}
+			if set.Format != "source" && !(set.Format == "" && ext == ".json") {
+				return nil, errors.New("expected source or binary rule set")
 			}
 			var doc struct {
 				Version int
@@ -127,7 +158,7 @@ func readSingSets(p *Plan, path string, sets []singSet) (map[string][]singRule, 
 			}
 			set.Rules = doc.Rules
 		default:
-			return nil, errors.New("rule set requires inline or local JSON source")
+			return nil, errors.New("unknown rule set type")
 		}
 		if len(set.Rules) == 0 || len(set.Rules) > 256 {
 			return nil, errors.New("invalid rule-set size")
@@ -140,6 +171,9 @@ func readSingSets(p *Plan, path string, sets []singSet) (map[string][]singRule, 
 // Expand only bounded, headless source rules. Never open a path from
 // a remote panel and never allow a named set to reference another set.
 func (r *singRule) expand(sets map[string][]singRule, depth int, budget *int) error {
+	if r.ResolverID != 0 {
+		return errors.New("resolver_id is reserved")
+	}
 	if depth > 8 || *budget <= 0 {
 		return errors.New("rule tree too large")
 	}
@@ -234,13 +268,16 @@ func (l *localPolicy) singFile(p *Plan, path string, data []byte) error {
 	if err := decode(data, &s, true); err != nil {
 		return err
 	}
+	return l.compileSing(p, path, s)
+}
+func (l *localPolicy) compileSing(p *Plan, path string, s singProfile) error {
 	if len(s.Inbounds)+len(s.Endpoints)+len(s.Services) > 0 || s.NTP != nil && s.NTP.Enabled {
 		return errors.New("standalone sing listeners, endpoints, services or NTP require separate configuration")
 	}
 	if err := l.strategy(s.DNS.Strategy); err != nil {
 		return err
 	}
-	sets, err := readSingSets(p, path, s.Route.Sets)
+	sets, err := l.readSingSets(p, path, s.Route.Sets)
 	if err != nil {
 		return fmt.Errorf("route.rule_set: %w", err)
 	}
@@ -260,7 +297,7 @@ func (l *localPolicy) singFile(p *Plan, path string, data []byte) error {
 		if tag == "" {
 			tag = meta.Type
 		}
-		if tag == "" || declared[tag] {
+		if tag == "" || tag == "_desuwa_dns" || declared[tag] {
 			return fmt.Errorf("outbounds[%d]: duplicate or empty tag", i)
 		}
 		declared[tag] = true
@@ -275,6 +312,21 @@ func (l *localPolicy) singFile(p *Plan, path string, data []byte) error {
 			}
 			direct[tag] = d
 			names[tag] = "direct"
+		case "dns":
+			if err := decode(raw, &meta, true); err != nil {
+				return err
+			}
+			names[tag] = "_desuwa_dns"
+		case "selector", "urltest", "fallback", "load-balance":
+			var group service.Group
+			if err := decode(raw, &group, true); err != nil {
+				return err
+			}
+			if group.Validate() != nil || tag == "direct" || tag == "block" {
+				return errors.New("invalid proxy group")
+			}
+			names[tag] = tag
+			l.hops = append(l.hops, raw)
 		case "block", "blackhole":
 			if err := decode(raw, &meta, true); err != nil {
 				return err
@@ -301,6 +353,33 @@ func (l *localPolicy) singFile(p *Plan, path string, data []byte) error {
 	if final == "" {
 		final = "direct"
 	}
+	if names[final] == "_desuwa_dns" {
+		return errors.New("DNS outbound needs an explicit DNS route")
+	}
+	for i, raw := range l.hops {
+		var info struct{ Type string }
+		json.Unmarshal(raw, &info)
+		switch info.Type {
+		case "selector", "urltest", "fallback", "load-balance":
+			var group service.Group
+			if err := decode(raw, &group, true); err != nil {
+				return err
+			}
+			for j, k := range group.Outbounds {
+				if names[k] == "" || names[k] == "_desuwa_dns" {
+					return errors.New("unknown or invalid proxy group member")
+				}
+				if d, ok := direct[k]; ok && (d.Resolver != nil || d.Strategy != "" || d.FastOpen) {
+					return errors.New("per-member DNS and fast open require direct route")
+				}
+				group.Outbounds[j] = names[k]
+			}
+			if group.Default != "" {
+				group.Default = names[group.Default]
+			}
+			l.hops[i], _ = json.Marshal(group)
+		}
+	}
 	if names[final] == "" {
 		return errors.New("route.final: unknown outbound")
 	}
@@ -309,6 +388,8 @@ func (l *localPolicy) singFile(p *Plan, path string, data []byte) error {
 		resolver = *s.Route.Default
 	}
 	var selected *legacyResolver
+	var choices []legacyResolver
+	distinct := false
 	var resolve *legacyResolver
 	use := func(tag string) error {
 		if names[tag] != "direct" {
@@ -323,8 +404,9 @@ func (l *localPolicy) singFile(p *Plan, path string, data []byte) error {
 			choice.Strategy = d.Strategy
 		}
 		if selected != nil && *selected != choice {
-			return errors.New("distinct per-route DNS resolvers require separate nodes")
+			distinct = true
 		}
+		choices = append(choices, choice)
 		selected = &choice
 		l.fastOpen = l.fastOpen || d.FastOpen
 		return nil
@@ -348,6 +430,15 @@ func (l *localPolicy) singFile(p *Plan, path string, data []byte) error {
 			return errors.New("method requires reject action")
 		}
 		switch r.Action {
+		case "hijack-dns":
+			if len(rules) > 0 {
+				return errors.New("put DNS hijack before forwarding rules")
+			}
+			if err := l.intercept(r); err != nil {
+				return err
+			}
+			protocol = true
+			continue
 		case "sniff":
 			if !r.all() || r.Outbound != "" || len(rules) > 0 {
 				return errors.New("conditional sniff requires explicit migration")
@@ -370,10 +461,24 @@ func (l *localPolicy) singFile(p *Plan, path string, data []byte) error {
 			if names[r.Outbound] == "" {
 				return fmt.Errorf("route.rules[%d]: unknown outbound", i)
 			}
+			if names[r.Outbound] == "_desuwa_dns" {
+				if len(rules) > 0 {
+					return errors.New("put DNS outbound before forwarding rules")
+				}
+				r.Outbound = ""
+				if err := l.intercept(r); err != nil {
+					return err
+				}
+				protocol = true
+				continue
+			}
 			if err := use(r.Outbound); err != nil {
 				return err
 			}
 			r.Outbound = names[r.Outbound]
+			if r.Outbound == "direct" {
+				r.ResolverID = len(choices)
+			}
 		default:
 			return fmt.Errorf("route.rules[%d]: unsupported action", i)
 		}
@@ -392,7 +497,7 @@ func (l *localPolicy) singFile(p *Plan, path string, data []byte) error {
 		}
 		if r.all() {
 			terminal = true
-			if r.Outbound == "direct" {
+			if r.Outbound == "direct" && !distinct {
 				break
 			}
 		}
@@ -407,10 +512,27 @@ func (l *localPolicy) singFile(p *Plan, path string, data []byte) error {
 		}
 		if names[final] != "direct" {
 			rules = append(rules, singRule{Outbound: names[final]})
+		} else if distinct {
+			rules = append(rules, singRule{Outbound: "direct", ResolverID: len(choices)})
 		}
 	}
-	if selected != nil {
-		resolver = *selected
+	if err := l.prepareFake(&s.DNS); err != nil {
+		return err
+	}
+	if distinct {
+		if resolve != nil {
+			return errors.New("global resolve conflicts with per-route resolvers")
+		}
+		if err := l.branchDNS(s.DNS, choices, rules); err != nil {
+			return err
+		}
+	} else {
+		for i := range rules {
+			rules[i].ResolverID = 0
+		}
+		if selected != nil {
+			resolver = *selected
+		}
 	}
 	if resolve != nil {
 		if resolve.Server != "" {

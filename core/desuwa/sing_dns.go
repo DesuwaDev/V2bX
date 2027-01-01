@@ -53,6 +53,8 @@ func (r *legacyResolver) UnmarshalJSON(data []byte) error {
 }
 
 type singServer struct {
+	V4                                                 string `json:"inet4_range"`
+	V6                                                 string `json:"inet6_range"`
 	Type, Tag, Address, Server, Strategy, Path, Detour string
 	Port                                               uint16          `json:"server_port"`
 	AddressResolver                                    string          `json:"address_resolver"`
@@ -72,12 +74,14 @@ type singDomains struct {
 	Regex   singList[string] `json:"domain_regex,omitempty"`
 }
 type singDNSRule struct {
+	QueryType singList[string] `json:"query_type"`
 	singDomains
 	Outbound                                  singList[string]
 	Server, Action, Strategy, Timeout, Method string
 	DisableCache                              bool `json:"disable_cache"`
 }
 type legacyDNS struct {
+	FakeIP                   fakeRanges `json:"fakeip"`
 	Servers                  singList[singServer]
 	Strategy, Final, Timeout string
 	Rules                    singList[singDNSRule]
