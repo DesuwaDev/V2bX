@@ -182,6 +182,8 @@ rules:
 单连接协商的双向流上限在资源充裕时默认为 1024，小内存或资源信息不完整时保持 128。节点限额、用户限额和实际文件描述符限制继续生效。Hysteria2 自定义窗口和流数量仍优先。QUIC 监听参数在监听器创建时选择，已连接的会话不会强制重连。
 
 - 节点的 `DesuwaOptions` 下可设置 `max_sessions`、`max_streams`、`max_udp_streams`。省略时继承所选内核配置，未配置或显式填 0 时自动调节。正数表示该节点对应的手动上限。旧配置中的正数仍然生效。
+- 多路 gRPC 上传排队时，可在对应节点的 `DesuwaOptions` 试用 `grpc_streams_per_connection`。例如 16 允许每条 HTTP/2 连接承载至多 16 条并发流。请先确认客户端支持连接池，预留额外会话和文件描述符。固定单连接客户端保留默认值 0。同一来源 IP 共用小内存模式下的窗口判断。
+- 传统 SS 裸 TCP 节点可单独设置 `ss_upload_read_buffer`，例如 32768 字节。仅在节点达到 64 个会话后尝试设置，Linux 上降至 48 个或更少时尝试恢复先前大小。长距离上传可能受小窗口限制，默认值 0 保留系统自动调节。SS2022 或带封装的 SS 节点请保持 0。
 - 根级 `max_total_sessions`、`max_total_streams`、`max_total_udp_streams` 为额外的进程上限，默认 0。UDP 关联也占用流名额。XBoard 和本地配置中的限速、设备数、用户并发限制继续生效。
 - systemd 模板使用 `LimitNOFILE=infinity`，OpenRC 继承系统设置。内核尊重进程实际文件描述符软上限，手动设置正数也不能跳过资源保护。QUIC 会话共享套接字，XHTTP 按实际接入的 TCP 套接字预留，UDP 关联不与出站流重复预留。
 - 向服务进程发送 USR1 可查看 `auto_sessions`、`auto_streams`、`auto_udp` 与已用数量。`pressure_only=true` 时三项自动上限为 0，表示无固定的自动数量上限。对照 `fd_budget`（预算）、`fd_open`（采样值，0 表示不可用）和 `fd_estimate`（估算用量）可排查文件描述符不足。单连接协议限制继续生效。
